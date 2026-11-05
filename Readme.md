@@ -1,3 +1,9 @@
+## 安全对齐第一阶段
+
+统一入口默认只读；先阅读[安全边界与防循环说明](docs/safety-parity.md)，使用 `fastbot.readonly.example.json` 配置已审核的精确标签。未配置白名单不开放点击；原有完整探索需显式选择非只读配置，不能用于只读验收。iOS 真机复验尚未完成。
+
+业务深度使用可选 `business_profile`，见[业务深度配置与证据](docs/ios-business-depth.md)。合成模板不能直接当作新基座真机配置。两端使用[统一验收口径](docs/acceptance-contract.md)：当前 iOS 缺少独立原生崩溃采集，必需的稳定性门槛为 `not_evaluated`，因此整体验收不能判通过；业务深度与离线结果单独报告。只读验收缺失必需证据会返回非零结果（验收门槛失败为7）。
+
 ## 本地源码引擎
 
 默认运行入口现已使用源码编译的 Android ModelReusableAgent + XCTest 无障碍元素树，不再依赖三个旧 Fastbot Framework。构建、边界和许可证说明见 [源码引擎说明](docs/source-engine.md)。
@@ -20,7 +26,7 @@
 
 每轮新增 `performance/samples.jsonl`、`performance/memory.csv`、`performance/summary.json`、`performance/collector-summary.json`、`issues.json` 和 `report.html`。内存原始值以 bytes 保存，图表以 MiB 展示，包含源时间、接收时间、PID、进程分段和缺测原因。App 重启或 PID 复用会另起分段；图表不跨缺测点连线。初始连接、App 未运行及收尾可能出现缺测，报告会如实显示。
 
-报告将测试结果、日志质量和内存质量分别展示。没有有效内存数据、样本不足或有缺测，不会判成内存平稳。默认不启用未经验证的增长阈值；显式配置后也只给出“疑似增长”提示，不等同于泄漏证明。原生崩溃诊断尚未接入，不能通过 PID 变化断言崩溃。
+报告将测试结果、日志质量和内存质量分别展示。没有有效内存数据、样本不足或有缺测，不会判成内存平稳。默认不启用未经验证的增长阈值；显式配置后也只给出“疑似增长”提示，不等同于泄漏证明。已接入只读原生系统报告采集，支持范围和离线验证见 [原生崩溃采集](docs/native-crash-collection.md)；尚未真机验证，不能通过 PID 变化断言崩溃，也不能据此排除全部OOM。
 
 新增整轮退出码：`6` 表示测试完成但内存采集不完整/失败；`7` 表示报告生成失败。原有 JS 异常、采集失败和中止退出码继续保留。HTML 和 JSON 都会展示最终退出码。采样器和子进程由本轮入口统一停止，已产生的数据保留。
 

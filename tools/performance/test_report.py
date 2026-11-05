@@ -52,7 +52,7 @@ class ReportTests(unittest.TestCase):
             h=(p/'report.html').read_text()
             self.assertNotIn('<script>alert',h); self.assertIn('&lt;script&gt;',h)
             self.assertGreaterEqual(h.count('<polyline '),3)
-            self.assertIn('CLICK',h); self.assertIn('unverified',h)
+            self.assertIn('CLICK',h); self.assertIn('not_evaluated',h)
             with (p/'performance/memory.csv').open() as f:
                 self.assertEqual(int(next(csv.DictReader(f))['physicalFootprintBytes']),100*MIB)
             self.assertEqual(json.loads((p/'performance/summary.json').read_text())['validSampleCount'],4)

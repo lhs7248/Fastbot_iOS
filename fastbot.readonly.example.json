@@ -1,0 +1,38 @@
+{
+  "device": "YOUR_DEVICE_UDID",
+  "bundle_id": "com.example.app",
+  "process": "YourAppExecutable",
+  "team": "YOUR_DEVELOPMENT_TEAM",
+  "minutes": 10,
+  "throttle": 300,
+  "sample_interval": 5,
+  "engine": "source",
+  "read_only": true,
+  "allowed_labels": [
+    "返回",
+    "Back",
+    "关闭",
+    "Close",
+    "取消",
+    "Cancel",
+    "工作台",
+    "全部",
+    "商品档案",
+    "供应商管理",
+    "库存查询",
+    "搜索",
+    "查询",
+    "筛选",
+    "刷新",
+    "详情",
+    "查看详情",
+    "基础信息",
+    "体积重量",
+    "计量单位",
+    "供货关系"
+  ],
+  "blocked_modules": [
+    "经营货盘分析"
+  ],
+  "novelty_seconds": 180
+}

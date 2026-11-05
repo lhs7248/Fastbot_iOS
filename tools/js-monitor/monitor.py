@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Watch target-only iOS syslog; optionally fail/stop a Fastbot command on JS errors."""
-import argparse, collections, datetime, json, math, os, queue, re, signal, subprocess, threading, time
+import argparse, collections, datetime, json, math, os, queue, re, signal, subprocess, sys, threading, time
 from pathlib import Path
 
 def detect_js_error(message):
@@ -75,6 +75,9 @@ def main():
     # The first device event confirms a live stream even when the target is idle.
     # Other-process events are discarded after this readiness check.
     log_cmd = [args.pmd, 'syslog', 'live', '--udid', args.udid, '--format', 'json']
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+    from host_device_lock import inherited_device_fds
+    automation_fds=inherited_device_fds(os.environ)
     started = datetime.datetime.now(datetime.timezone.utc).isoformat()
     with (out/'device.log').open('w') as raw, (out/'collector.stderr.log').open('w') as err, (out/'fastbot.log').open('w') as test_log:
         try:
@@ -152,7 +155,7 @@ def main():
                                 error_deadline = time.monotonic() + 2
                     context.append(message)
                 if args.run and test is None and not errors:
-                    test = subprocess.Popen(args.run, stdout=test_log, stderr=subprocess.STDOUT,
+                    test = subprocess.Popen(args.run, stdout=test_log, stderr=subprocess.STDOUT, pass_fds=automation_fds,
                                             start_new_session=True)
         except OSError as exc:
             reason = 'collection_or_test_launch_failed'

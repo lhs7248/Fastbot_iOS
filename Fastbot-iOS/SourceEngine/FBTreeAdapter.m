@@ -147,6 +147,8 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
     }
     scroll = scroll && enabled && valid && ![scrollRegions containsObject:region];
     if (scroll) [scrollRegions addObject:region];
+    if (n[@"readOnlyClick"]) click = click && [n[@"readOnlyClick"] boolValue];
+    if (n[@"readOnlyScroll"]) scroll = scroll && [n[@"readOnlyScroll"] boolValue];
     BOOL horizontal=scroll && ![kind isEqualToString:@"webView"] &&
         [n[@"frame"][3] doubleValue] <= 96 && [n[@"frame"][2] doubleValue] > [n[@"frame"][3] doubleValue]*3;
     NSArray *bounds = @[ @(l), @(t), @(r), @(b) ];
@@ -156,7 +158,7 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
              @"<node index=\"%@\" text=\"%@\" resource-id=\"%@\" class=\"%@\" package=\"%@\" "
              @"content-desc=\"%@\" enabled=\"%@\" clickable=\"%@\" scrollable=\"%@\" "
              @"long-clickable=\"false\" selected=\"%@\" password=\"%@\" bounds=\"[%.0f,%.0f][%.0f,%.0f]\">",
-             escape(path), escape(editable ? @"" : label), escape(ident), horizontal ? @"android.widget.HorizontalScrollView" : klass(kind), escape(bundle),
+             escape(path), escape(editable ? @"" : label), escape(ident), horizontal ? @"android.widget.HorizontalScrollView" : (n[@"readOnlyClick"] && editable ? @"android.widget.FrameLayout" : klass(kind)), escape(bundle),
              escape(label), enabled ? @"true" : @"false", click ? @"true" : @"false",
              scroll ? @"true" : @"false", [n[@"selected"] boolValue] ? @"true" : @"false",
              secure ? @"true" : @"false", l, t, r, b];
@@ -164,7 +166,7 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
         [candidates addObject:@{
             @"identifier" : ident,
             @"liveIdentity" : liveIdentity,
-            @"recognition" : isHeaderBack ? @"inferred_header_back" : inferred ? @"inferred_label" : @"native_role",
+            @"recognition" : isHeaderBack ? @"inferred_header_back" : inferred ? (n[@"readOnlyClick"] ? @"reviewed_inferred_label" : @"inferred_label") : @"native_role",
             @"nativePath" : n[@"nativePath"] ?: @[],
             @"label" : label,
             @"type" : [n[@"type"] isKindOfClass:NSNumber.class] ? n[@"type"] : @0,

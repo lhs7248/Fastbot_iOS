@@ -184,3 +184,20 @@ def export_source_evidence(results, device=None, runner_bundle='com.fastbot.loca
     (output/'export-status.json').write_text(json.dumps(diagnostics, ensure_ascii=False, indent=2))
     (output/'summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2))
     return summary
+
+
+def exploration_quality(summary, business_required=False):
+    """Retain native evidence; fail closed when a requested gate has no final proof."""
+    raw=summary.get('exploration_quality')
+    if not business_required and not isinstance(raw,dict):
+        return {'status':'not_configured','measurement':'accessibility_context_novelty','businessCoverageClaimed':False,'passed':False,'reasons':['business_profile_not_configured']}
+    result=dict(raw) if isinstance(raw,dict) else {'status':'unsupported','measurement':'unsupported','businessCoverageClaimed':False,'passed':False,'reasons':['native_business_quality_missing']}
+    reasons=list(result.get('reasons',[]))
+    if summary.get('completed') is not True:reasons.append('native_run_incomplete')
+    if summary.get('finalOutcomePending'):reasons.append('final_snapshot_pending')
+    if summary.get('snapshotAvailable') is False or (business_required and summary.get('snapshotAvailable') is not True):reasons.append('final_snapshot_missing')
+    if business_required and (result.get('measurement')!='business_profile' or result.get('businessCoverageClaimed') is not True):reasons.append('business_profile_evidence_unavailable')
+    result['reasons']=list(dict.fromkeys(reasons))
+    result['passed']=result.get('passed') is True and not reasons
+    if reasons and result.get('status') not in ('unsupported','not_configured'):result['status']='failed'
+    return result

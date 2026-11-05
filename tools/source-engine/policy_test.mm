@@ -1,6 +1,8 @@
 #import <Foundation/Foundation.h>
 #import "FBTreeAdapter.h"
 #import "FBExplorationGuard.h"
+#import "FBReadOnlyPolicy.h"
+#import "FBBusinessDepth.h"
 #include "PortableEngine.h"
 #include <iostream>
 #include <cassert>
@@ -23,6 +25,57 @@ static NSDictionary *choose(fastbot_ios::PortableEngine &engine, FBExplorationGu
 int main(int argc,char **argv) { @autoreleasepool {
     assert(argc==2 || argc==3);
     fastbot_ios::PortableEngine engine(argv[1],"test.policy",42);
+    // The unchanged native model receives only policy-reviewed semantic actions.
+    FBReadOnlyPolicy *readonly=[[FBReadOnlyPolicy alloc] initWithEnvironment:@{@"FASTBOT_ALLOWED_LABELS":@"[\"Browse\"]"}];
+    NSDictionary *reviewed=screen(@"Browse");
+    NSMutableDictionary *mixed=[reviewed mutableCopy];
+    NSMutableArray *mixedChildren=[reviewed[@"children"] mutableCopy];
+    for (NSString *kind in @[@"switch",@"textField",@"secureTextField",@"other"]) {
+        NSMutableDictionary *unsafe=[reviewed[@"children"][0] mutableCopy];unsafe[@"kind"]=kind;[mixedChildren addObject:unsafe];
+    }
+    NSMutableDictionary *submit=[reviewed[@"children"][0] mutableCopy];submit[@"label"]=@"Submit";[mixedChildren addObject:submit];
+    mixed[@"children"]=mixedChildren;
+    NSDictionary *readonlyPage=[FBTreeAdapter pageFromSnapshot:[readonly projectSnapshot:mixed] bundleID:@"test.policy"];
+    assert([readonlyPage[@"candidates"] count]==1);
+    FBExplorationGuard *readonlyGuard=[FBExplorationGuard new];[readonlyGuard observeSnapshot:mixed];
+    NSDictionary *readonlyAction=choose(engine,readonlyGuard,readonlyPage,NO);
+    assert([readonlyAction[@"act"] isEqual:@"CLICK"]);
+    NSDictionary *readonlyTarget=[FBTreeAdapter targetForAction:readonlyAction candidates:readonlyPage[@"candidates"]];
+    assert([readonly allowsAction:readonlyAction target:readonlyTarget inSnapshot:mixed]);
+    NSMutableDictionary *changedReviewed=[mixed mutableCopy];changedReviewed[@"label"]=@"Submit order";
+    assert(![readonly allowsAction:readonlyAction target:readonlyTarget inSnapshot:changedReviewed]);
+    FBReadOnlyPolicy *deny=[[FBReadOnlyPolicy alloc] initWithEnvironment:@{}];
+    NSDictionary *denyPage=[FBTreeAdapter pageFromSnapshot:[deny projectSnapshot:reviewed] bundleID:@"test.policy"];
+    NSDictionary *denyAction=choose(engine,[FBExplorationGuard new],denyPage,NO);
+    assert([denyAction[@"act"] isEqual:@"NOP"]);
+    engine.reset();
+    // The business observer consumes only a genuinely model-selected, policy-allowed click.
+    NSDictionary *businessProfile=@{@"version":@1,@"min_business_pages":@1,@"min_distinct_details":@1,@"require_catalogue":@NO,@"pages":@[
+        @{@"id":@"catalogue",@"kind":@"business",@"header":@"Catalogue",@"scope_identifier":@"scene",@"required_labels":@[@"Reviewed"]},
+        @{@"id":@"detail",@"kind":@"detail",@"header":@"Detail",@"scope_identifier":@"scene",@"required_labels":@[@"Reviewed"],@"record":@{@"label_prefix":@"SKU:",@"identifier":@"code"}}
+    ]};
+    NSDictionary *(^businessTree)(NSString *,BOOL)=^NSDictionary *(NSString *header,BOOL clickable){
+        return @{@"kind":@"other",@"identifier":@"scene",@"visible":@YES,@"frame":@[@0,@0,@390,@844],@"children":@[
+            @{@"kind":@"staticText",@"label":header,@"visible":@YES,@"frame":@[@100,@10,@100,@30]},
+            @{@"kind":@"staticText",@"label":@"Reviewed",@"visible":@YES,@"frame":@[@100,@50,@100,@30]},
+            @{@"kind":clickable?@"button":@"staticText",@"type":clickable?@9:@48,@"label":@"SKU:A",@"identifier":@"code",@"nativePath":@[@2],@"enabled":@YES,@"visible":@YES,@"frame":@[@100,@100,@100,@40]}
+        ]};
+    };
+    FBReadOnlyPolicy *businessPolicy=[[FBReadOnlyPolicy alloc] initWithEnvironment:@{@"FASTBOT_ALLOWED_LABELS":@"[\"SKU:A\"]"}];
+    FBBusinessDepth *business=[[FBBusinessDepth alloc] initWithProfile:businessProfile startTime:0 deadline:60];assert(business.valid);
+    NSDictionary *businessRaw=businessTree(@"Catalogue",YES);[business observeSnapshot:businessRaw foreground:YES atTime:1];
+    NSDictionary *businessPage=[FBTreeAdapter pageFromSnapshot:[businessPolicy projectSnapshot:businessRaw] bundleID:@"test.policy"];
+    FBExplorationGuard *businessGuard=[FBExplorationGuard new];[businessGuard observeSnapshot:businessRaw];
+    NSDictionary *businessAction=choose(engine,businessGuard,businessPage,NO);assert([businessAction[@"act"] isEqual:@"CLICK"]);
+    NSDictionary *businessTarget=[FBTreeAdapter targetForAction:businessAction candidates:businessPage[@"candidates"]];
+    BOOL businessAllowed=[businessPolicy allowsAction:businessAction target:businessTarget inSnapshot:businessRaw];assert(businessAllowed);
+    [business recordAction:businessAction target:businessTarget allowed:businessAllowed executed:YES atTime:2];
+    [business observeSnapshot:businessTree(@"Detail",NO) foreground:YES atTime:3];
+    assert([[business qualityAtTime:3 finalSnapshotAvailable:YES][@"passed"] boolValue]);
+    assert([[business qualityAtTime:3 finalSnapshotAvailable:YES][@"verified_detail_arrivals"] integerValue]==1);
+    NSDictionary *unreviewed=[FBTreeAdapter pageFromSnapshot:[deny projectSnapshot:businessRaw] bundleID:@"test.policy"];
+    assert([unreviewed[@"candidates"] count]==0); // observational prefix never authorizes SKU clicks
+    engine.reset();
     // Adapter -> guard axis exclusions -> real C++ selection -> adapter target validation.
     NSDictionary *tabs=@{@"kind":@"other",@"type":@2,@"frame":@[@0,@0,@390,@844],@"children":@[
         @{@"kind":@"scrollView",@"type":@46,@"frame":@[@0,@98,@390,@40],@"enabled":@YES}]};

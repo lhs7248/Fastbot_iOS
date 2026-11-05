@@ -1,0 +1,24 @@
+{
+  "device": "REVIEWED_DEVICE_ID",
+  "bundle_id": "example.reviewed.app",
+  "process": "REVIEWED_EXECUTABLE",
+  "team": "REVIEWEDTEAM",
+  "minutes": 10,
+  "read_only": true,
+  "novelty_seconds": 180,
+  "allowed_labels": ["Inventory", "Supplier", "Catalogue", "SKU:A", "SKU:B", "Back"],
+  "blocked_modules": [],
+  "business_profile": {
+    "version": 1,
+    "min_business_pages": 3,
+    "min_distinct_details": 2,
+    "require_catalogue": true,
+    "pages": [
+      {"id": "home", "kind": "business", "scope_identifier": "REVIEWED_ACTIVE_SCENE", "header": "Home", "required_labels": ["Reviewed"]},
+      {"id": "inventory", "kind": "business", "scope_identifier": "REVIEWED_ACTIVE_SCENE", "header": "Inventory", "required_labels": ["Reviewed"]},
+      {"id": "supplier", "kind": "business", "scope_identifier": "REVIEWED_ACTIVE_SCENE", "header": "Supplier", "required_labels": ["Reviewed"]},
+      {"id": "catalogue", "kind": "catalogue", "scope_identifier": "REVIEWED_ACTIVE_SCENE", "header": "Catalogue", "required_labels": ["Reviewed"], "entry_labels": ["Catalogue"]},
+      {"id": "detail", "kind": "detail", "scope_identifier": "REVIEWED_ACTIVE_SCENE", "header": "Detail", "required_labels": ["Reviewed"], "record": {"label_prefix": "SKU:", "identifier": "REVIEWED_RECORD_IDENTIFIER"}}
+    ]
+  }
+}

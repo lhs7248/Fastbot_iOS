@@ -23,7 +23,9 @@ def render_report(run, monitor, collector, summary, issues, rows, root):
     baseline = from_report[0]['baselineBytes']/MIB if from_report else None
     errors = issues['errors']
     log_ok = issues['logQuality'] == 'ok'
-    warning = summary['quality'] != 'ok' or not log_ok or issues['testOutcome'] != 'passed'
+    cpu=summary.get('cpu',{})
+    cpu_ok=cpu.get('quality')=='ok'
+    warning = (summary.get('cpuRequired',True) and not cpu_ok) or summary['quality'] != 'ok' or not log_ok or issues['testOutcome'] != 'passed'
     if errors:
         title, conclusion = '发现异常', '捕获到 %d 条 JS 异常，请查看下方异常记录。' % len(errors)
     elif warning:
@@ -45,7 +47,21 @@ def render_report(run, monitor, collector, summary, issues, rows, root):
         elif exploration_state.get('stopReason') == 'validation_stop':
             title='主动停止验证'
             conclusion='本轮主动触发停止，以验证失败收尾；不是一次真实 JS 异常，测试按未完成记录。'
-    cards = [('%s min' % format(duration/60,'.1f'),'已运行',False), (str(len(issues['actions'])),'已记录操作',False), (str(len(errors)) if log_ok or errors else '无法判断','JS 异常',log_ok and not errors), ('未采集','原生崩溃',False), ('未采集','内存终止 / OOM',False), ('%.0f%%' % (summary['coverage']*100),'内存采样覆盖',False), ('%.0f MiB'%baseline if baseline is not None else '无数据','首段内存基线',False), ('%.0f MiB'%(peak['metrics']['physicalFootprintBytes']/MIB) if peak else '无数据','内存峰值',False)]
+    native=run.get('nativeCrash') if isinstance(run.get('nativeCrash'),dict) else {}
+    native_findings=native.get('findings') if isinstance(native.get('findings'),list) else []
+    native_complete=native.get('collection')=='complete' and native.get('status')=='passed'
+    if native_findings or native.get('status')=='failed':
+        title,conclusion='发现异常','发现目标原生崩溃或系统终止报告，请查看下方分类和原始证据。'
+    elif not native_complete and title=='测试已完成':
+        title,conclusion='数据不完整','原生崩溃证据未完成，不能判定本轮稳定性通过。'
+    elif run.get('exitCode',0)!=0 and title=='测试已完成':
+        title,conclusion='测试未通过','本轮运行或验收未通过，请查看统一验收结果。'
+    native_count=sum(e.get('category')=='native_crash' for e in native_findings)
+    termination_count=sum(e.get('category')=='os_termination' for e in native_findings)
+    jetsam_count=sum(e.get('category')=='jetsam_kill' for e in native_findings)
+    native_value=str(native_count) if native_complete or native_count else '未采集'
+    termination_value='系统终止 %d / Jetsam终止 %d'%(termination_count,jetsam_count) if native_complete or termination_count or jetsam_count else '未采集'
+    cards = [('%.1f%%'%cpu['peakPercentOfCore'] if cpu_ok else cpu.get('quality','missing'),'CPU峰值·单核100%',cpu_ok),('%s min' % format(duration/60,'.1f'),'已运行',False), (str(len(issues['actions'])),'已记录操作',False), (str(len(errors)) if log_ok or errors else '无法判断','JS 异常',log_ok and not errors), (native_value,'原生崩溃',native_complete and not native_count), (termination_value,'系统终止 / Jetsam',False), ('%.0f%%' % (summary['coverage']*100),'内存采样覆盖',False), ('%.0f MiB'%baseline if baseline is not None else '无数据','首段内存基线',False), ('%.0f MiB'%(peak['metrics']['physicalFootprintBytes']/MIB) if peak else '无数据','内存峰值',False)]
     tiles = ''.join('<div class="tile"><strong%s>%s</strong><span>%s</span></div>' % (' class="good"' if green else '',esc(value),esc(label)) for value,label,green in cards)
     width,height,left,right,top,bottom = 1200,360,66,28,28,46
     xmax = max(duration, max([r['elapsedSeconds'] for r in good] or [1]), 1)
@@ -129,12 +145,16 @@ def render_report(run, monitor, collector, summary, issues, rows, root):
             exploration_html += '<h2>实时控件校验</h2><p class="note">'+esc(' · '.join(details) or '未记录具体失败原因')+'<br>按查询记录计数，同一次操作可能包含多个查询；仅统计执行失败的操作。</p>'
 
     files=[]
-    for name in ['performance/memory.csv','performance/summary.json','issues.json','monitor/fastbot.log','monitor/report.json','performance/samples.jsonl','run-summary.json','exploration/summary.json','exploration/exploration.jsonl','exploration/last-tree.xml','exploration/export-status.json']:
+    for name in ['native-crash/summary.json','native-crash/target-identity.json','native-crash/baseline/manifest.json','native-crash/post-1/manifest.json','native-crash/post-2/manifest.json','acceptance.json','performance/cpu.csv','performance/memory.csv','performance/summary.json','issues.json','monitor/fastbot.log','monitor/report.json','performance/samples.jsonl','run-summary.json','exploration/summary.json','exploration/exploration.jsonl','exploration/last-tree.xml','exploration/export-status.json']:
         path=root/name
         if path.exists():
             size=path.stat().st_size
             files.append('<a href="%s">%s · %s</a>'%(esc(name),esc(path.name),('%.1f MB'%(size/1000000) if size>=1000000 else '%.1f KB'%(size/1000))))
+    for event in native_findings:
+        error_html+='<article class="error"><strong>%s</strong><pre>%s</pre></article>'%(esc(event.get('category')),esc(json.dumps(event,ensure_ascii=False,indent=2)))
+    error_html+='<p class="muted">原生证据状态：%s；采集：%s。仅覆盖观察窗口内已可读取的 OS 报告；延迟落盘、未生成报告的终止及未知格式无法排除。进程切换不等同于崩溃。</p>'%(esc(native.get('status','not_evaluated')),esc(native.get('collection','incomplete')))
+    error_html+='<p class="muted">CPU采样质量：%s；要求：%s。单核100%%，多核可超过100%%；没有设置CPU性能阈值。内存/CPU质量独立，memory_only不代表全指标通过。</p>'%(esc(cpu.get('quality','missing')),esc(summary.get('cpuRequired',True)))
     technical=esc(json.dumps({'run':run,'collector':collector,'monitor':monitor,'summary':summary,'issues':issues},ensure_ascii=False,indent=2))
     return '''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fastbot 应用稳定性测试报告</title><style>
 *{box-sizing:border-box}body{margin:0;background:#f4f5f7;color:#25282d;font:15px -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}main{max-width:1500px;margin:28px auto;padding:32px;background:white;border:1px solid #e3e5e8;border-radius:16px}h1{font-size:23px;margin:0 0 8px}h2{font-size:20px;margin:30px 0 14px}.meta,.muted{color:#858b93;line-height:1.7}.meta{margin:0 0 24px;overflow-wrap:anywhere}.banner{background:#fff9e8;color:#a66b08;padding:19px 22px;border-radius:12px;line-height:1.8;font-weight:600}.tiles{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:12px;margin:22px 0 30px}.tile{background:#f8f9fa;border-radius:12px;text-align:center;padding:22px 5px}.tile strong{display:block;font-size:26px;line-height:1.4;white-space:nowrap}.tile span{display:block;color:#858b93;font-size:14px;margin-top:7px}.good{color:#38941d}.sub{color:#90959c;font-size:14px;font-weight:400;margin-left:10px}.chart{width:100%%;display:block;min-height:240px}.chart text{font-size:13px;fill:#8b9199}.chart .grid{stroke:#e8eaee}.note{background:#f8f9fb;border-radius:10px;padding:15px 18px;color:#68717d;line-height:1.8}.error{border-left:3px solid #d75d31;padding:12px 18px;background:#fff8f4;margin:12px 0}.error p{white-space:pre-wrap;overflow-wrap:anywhere}details{margin:18px 0}summary{cursor:pointer;color:#3974cf;padding:6px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f6f7f9;padding:16px;font:12px/1.6 ui-monospace,monospace;max-height:500px;overflow:auto}table{width:100%%;border-collapse:collapse;font-size:14px}td,th{text-align:left;padding:12px;border-bottom:1px solid #eee}.files{display:flex;flex-wrap:wrap;gap:8px;align-items:center;border-top:1px solid #eef0f3;padding-top:20px;margin-top:28px}.files a{background:#f0f3f8;color:#3974cf;border-radius:7px;padding:7px 10px;text-decoration:none}.files a:hover{text-decoration:underline}@media(max-width:1100px){.tiles{grid-template-columns:repeat(4,1fr)}main{margin:16px;padding:24px}}@media(max-width:600px){main{margin:8px;padding:16px}.tiles{grid-template-columns:repeat(2,1fr)}h1{font-size:20px}.tile strong{font-size:24px}.chart{min-height:180px}table{font-size:12px}td,th{padding:8px 4px}}
-</style></head><body><main><h1>应用稳定性测试报告</h1><p class="meta">Fastbot iOS · %s（北京时间） · %s</p><div class="banner">【%s】%s</div><section class="tiles">%s</section><h2>内存曲线<span class="sub">每 %s 秒采样 · %d 个有效点</span></h2><svg class="chart" viewBox="0 0 1200 365" role="img" aria-label="内存随运行时间变化，缺失数据和进程切换处断开">%s</svg><p class="note">%s</p>%s<h2>异常记录</h2>%s<p class="muted">原生崩溃、系统内存终止尚未采集；进程切换不等同于崩溃。</p><details><summary>查看分段内存数据（%d 段）</summary><p class="muted">基线为每段最初最多 5 个有效点的均值。内存使用 physical footprint，单位 MiB。</p><table><thead><tr><th>分段</th><th>进程 PID</th><th>采样点</th><th>基线 MiB</th><th>峰值 MiB</th><th>结束 MiB</th></tr></thead><tbody>%s</tbody></table></details><details><summary>技术详情与操作记录</summary><pre>%s</pre></details><footer class="files"><span class="muted">原始文件：</span>%s</footer></main></body></html>'''%(esc(local_time(run.get('startedAt'))),esc(run.get('bundleId',collector.get('process','未知应用'))),esc(title),esc(conclusion),tiles,esc(summary['intervalSeconds']),summary['validSampleCount'],''.join(chart),esc(quality),exploration_html,error_html,len(from_report),segments,technical,''.join(files))
+</style></head><body><main><h1>应用稳定性测试报告</h1><p class="meta">Fastbot iOS · %s（北京时间） · %s</p><div class="banner">【%s】%s</div><section class="tiles">%s</section><h2>内存曲线<span class="sub">每 %s 秒采样 · %d 个有效点</span></h2><svg class="chart" viewBox="0 0 1200 365" role="img" aria-label="内存随运行时间变化，缺失数据和进程切换处断开">%s</svg><p class="note">%s</p>%s<h2>异常记录</h2>%s<details><summary>查看分段内存数据（%d 段）</summary><p class="muted">基线为每段最初最多 5 个有效点的均值。内存使用 physical footprint，单位 MiB。</p><table><thead><tr><th>分段</th><th>进程 PID</th><th>采样点</th><th>基线 MiB</th><th>峰值 MiB</th><th>结束 MiB</th></tr></thead><tbody>%s</tbody></table></details><details><summary>技术详情与操作记录</summary><pre>%s</pre></details><footer class="files"><span class="muted">原始文件：</span>%s</footer></main></body></html>'''%(esc(local_time(run.get('startedAt'))),esc(run.get('bundleId',collector.get('process','未知应用'))),esc(title),esc(conclusion),tiles,esc(summary['intervalSeconds']),summary['validSampleCount'],''.join(chart),esc(quality),exploration_html,error_html,len(from_report),segments,technical,''.join(files))

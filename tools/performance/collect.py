@@ -10,16 +10,47 @@ import signal
 import subprocess
 import threading
 import time
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from host_device_lock import inherited_device_fds
 
 
 def utc_now():
     return dt.datetime.now(dt.timezone.utc).isoformat()
 
 
+class CpuTracker:
+    """Local SDK documents cumulative user/system nanoseconds, percent-of-core."""
+    def __init__(self):self.previous=None;self.advertised=False
+    def observe(self,frame):
+        advertised='cpuTotalUser' in frame or 'cpuTotalSystem' in frame
+        self.advertised=self.advertised or advertised
+        if not advertised:
+            self.previous=None
+            return {'status':'unavailable' if self.advertised else 'unsupported','reason':'documented_cpu_counters_absent'}
+        try:
+            user,system=frame.get('cpuTotalUser'),frame.get('cpuTotalSystem')
+            pid,start=frame.get('pid'),frame.get('startAbsTime')
+            age=frame.get('procAge')
+            if any(type(value) is not int or value<0 for value in (user,system,pid,start,age)) or pid<=0 or start<=0 or age<=0:raise ValueError('invalid_cpu_counters_or_identity')
+            stamp=dt.datetime.fromisoformat(frame['timestamp'].replace('Z','+00:00'))
+            if stamp.utcoffset() is None:raise ValueError('CPU timestamp requires timezone')
+            current=(pid,start,age,user,system)
+            previous=self.previous;self.previous=current
+            if previous is None or previous[:2]!=current[:2]:return {'status':'warmup','reason':'new_process_cpu_baseline'}
+            elapsed=(age-previous[2])/1_000_000_000;counter=user+system-previous[3]-previous[4]
+            if elapsed<=0 or user<previous[3] or system<previous[4]:raise ValueError('nonprogressing_cpu_time_or_counter')
+            return {'status':'ok','percentOfCore':counter/1_000_000_000/elapsed*100,
+                    'intervalSeconds':elapsed,'definition':'one_core_100_percent','source':'delta(cpuTotalUser+cpuTotalSystem)_ns/delta(procAge)_ns'}
+        except (KeyError,ValueError,TypeError,AttributeError,OverflowError) as exc:
+            self.previous=None
+            return {'status':'unavailable','reason':str(exc)}
+
 class SegmentTracker:
     def __init__(self):
         self.identity = None
         self.segment = 0
+        self.cpu = CpuTracker()
 
     def identify(self, frame):
         identity = (frame['pid'], frame.get('startAbsTime'))
@@ -36,7 +67,8 @@ def byte_value(value):
 
 def normalize_frame(frame, elapsed, tracker):
     row = {'timestamp': frame.get('timestamp') or utc_now(), 'elapsedSeconds': elapsed,
-           'pid': frame.get('pid'), 'segmentId': None, 'status': 'ok', 'metrics': {}}
+           'pid': frame.get('pid'), 'segmentId': None, 'status': 'ok', 'metrics': {},'cpu':tracker.cpu.observe(frame),
+           'cpuCounters':{key:frame[key] for key in ('cpuTotalUser','cpuTotalSystem','procAge','pid','startAbsTime','timestamp') if key in frame}}
     if type(row['pid']) is not int or row['pid'] <= 0:
         row.update(pid=None, status='error', reason='invalid_pid')
         return row
@@ -139,6 +171,10 @@ def main():
         parser.error('--interval must be finite and >= 0.5 seconds')
     if not math.isfinite(args.seconds) or args.seconds <= 0:
         parser.error('--seconds must be finite and positive')
+    lock_fds=inherited_device_fds(os.environ)
+    if not lock_fds:parser.error('performance collector requires owned device lock')
+    owner=json.loads(os.pread(lock_fds[0],4096,0))
+    if owner.get('platform')!='ios' or owner.get('device')!=args.udid:parser.error('performance collector device lock mismatch')
     args.out.mkdir(parents=True, exist_ok=True)
     raw_path = args.out/'raw-metrics.jsonl'
     raw_path.touch(exist_ok=False)
@@ -249,7 +285,7 @@ def main():
         try:
             child = subprocess.Popen(build_command(args.pmd, args.udid, args.process,
                                                     args.interval, raw_path),
-                                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True,pass_fds=lock_fds)
             while not stopped.is_set() and time.monotonic() - start < args.seconds:
                 consume()
                 if capture_offset is not None:
@@ -270,7 +306,7 @@ def main():
                     offset = 0
                     child = subprocess.Popen(build_command(args.pmd, args.udid, args.process,
                                                             args.interval, raw_path),
-                                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True,pass_fds=lock_fds)
                 stopped.wait(min(.2, args.interval / 4))
         except (OSError, ValueError) as exc:
             terminal_failure = str(exc)

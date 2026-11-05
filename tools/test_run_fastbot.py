@@ -57,7 +57,7 @@ class MeasurementLifecycleTests(unittest.TestCase):
    rows=[{'elapsedSeconds':t,'timestamp':'2026-10-22T00:00:00+00:00','pid':2,'segmentId':1,'status':'ok','metrics':{'physicalFootprintBytes':100}} for t in [0,5,10,15]] if memory_ok else []
    (p/'performance/samples.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows))
    (p/'performance/collector-summary.json').write_text(json.dumps({'intervalSeconds':5,'durationSeconds':15}))
-   settings={'device':'d','bundle_id':'a','process':'app','sample_interval':5,'pmd':'/pmd','minutes':1}
+   settings={'cpu_required':False,'device':'d','bundle_id':'a','process':'app','sample_interval':5,'pmd':'/pmd','minutes':1}
    with patch('run_fastbot.prepare_memory_target',return_value='actual-app') as prepare, patch('run_fastbot.wait_for_performance_ready',return_value={'startedAt':'ready','pid':2}) as ready, patch('run_fastbot.subprocess.Popen',side_effect=[Process(),Process()]) as launch,patch('performance.collect.stop_child') as cleanup,contextlib.redirect_stdout(io.StringIO()):
     code=run_measurement(p,p,settings,['fake-test','--process','old-name'],{},p)
    prepare.assert_called_once(); ready.assert_called_once()
@@ -68,8 +68,8 @@ class MeasurementLifecycleTests(unittest.TestCase):
    self.assertTrue((p/'report.html').exists())
    if not memory_ok and not interrupted:self.assertIn('&quot;exitCode&quot;: 6',(p/'report.html').read_text())
    return code,json.loads((p/'run-summary.json').read_text())
- def test_completed_test_and_memory_keep_success(self):
-  code,summary=self.exercise();self.assertEqual(code,0);self.assertEqual(summary['monitorExitCode'],0)
+ def test_completed_test_and_memory_require_native_collection(self):
+  code,summary=self.exercise();self.assertEqual(code,7);self.assertEqual(summary['monitorExitCode'],0)
  def test_empty_memory_changes_overall_code_not_test_code(self):
   code,summary=self.exercise(memory_ok=False);self.assertEqual(code,6);self.assertEqual(summary['monitorExitCode'],0)
  def test_interrupt_still_generates_report(self):
@@ -123,3 +123,12 @@ class EvidenceRunIdentityTests(unittest.TestCase):
   p=Path(__file__).resolve().parents[1]/'Fastbot-iOS/Fastbot-iOS.xcodeproj/xcshareddata/xcschemes/FastbotRunner.xcscheme'
   variables={e.get('key'):e.get('value') for e in ET.parse(p).iter('EnvironmentVariable')}
   self.assertEqual(variables.get('FASTBOT_RUN_ID'),'${FASTBOT_RUN_ID}')
+
+
+class CpuConfigTests(unittest.TestCase):
+ def test_cpu_required_is_default_and_explicit_memory_only_is_validated(self):
+  base=dict(device='fixture',bundle_id='app.test',process='App',team='TEAM')
+  self.assertTrue(load_settings(base)['cpu_required'])
+  self.assertFalse(load_settings(dict(base,cpu_required=False))['cpu_required'])
+  for invalid in ('false',0,None):
+   with self.assertRaises(ValueError):load_settings(dict(base,cpu_required=invalid))

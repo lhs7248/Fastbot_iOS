@@ -2,15 +2,34 @@
 #import "FBExplorationGuard.h"
 #import "FBSourceEngine.h"
 #import "FBTreeAdapter.h"
+#import "FBReadOnlyPolicy.h"
+#import "FBBusinessDepth.h"
 #import <QuartzCore/QuartzCore.h>
 
+static void FBAudit(NSFileHandle *file, NSDictionary *event);
 static NSError *FBError(NSString *message) {
     return [NSError errorWithDomain:@"FastbotSourceExplorer"
                                code:1
                            userInfo:@{NSLocalizedDescriptionKey : message}];
 }
+// Native calls already in flight cannot be interrupted. Recheck at every
+// observation/dispatch boundary so no subsequent operation starts after expiry.
+static BOOL FBCheckDispatch(FBBusinessDepth *business, NSTimeInterval time,
+                            NSString * __strong *stopReason, NSError * __strong *runError,
+                            NSFileHandle *audit) {
+    if([business canDispatchAtTime:time])return YES;
+    BOOL idleExpired=business.configured && [business expiredAtTime:time];
+    *stopReason=idleExpired?@"business_depth_timeout":@"time_budget";
+    if(idleExpired)*runError=FBError(@"Business transition or novelty idle reached 180 seconds");
+    FBAudit(audit,@{@"kind":@"safety_gate",@"reason":*stopReason,@"boundary":@"observation_or_native_dispatch"});
+    return NO;
+}
 static NSString *FBKind(XCUIElementType type) {
     switch (type) {
+    case XCUIElementTypeAlert:
+        return @"alert";
+    case XCUIElementTypeSheet:
+        return @"sheet";
     case XCUIElementTypeKeyboard:
         return @"keyboard";
     case XCUIElementTypeKey:
@@ -85,6 +104,21 @@ static NSDictionary *FBNormalize(id<XCUIElementSnapshot> node, NSUInteger depth,
         @"frame" : @[ @(f.origin.x), @(f.origin.y), @(f.size.width), @(f.size.height) ],
         @"children" : children
     };
+}
+// Observation queries do not execute actions. A reviewed selector must have one
+// exact native identity/frame and be hittable now; geometry alone is insufficient.
+static BOOL FBObservationVisible(XCUIApplication *app, NSDictionary *node, NSTimeInterval deadline) {
+    if(CACurrentMediaTime()>=deadline || ![node[@"frame"] isKindOfClass:NSArray.class])return NO;
+    XCUIElementQuery *query=[app descendantsMatchingType:[node[@"type"] unsignedIntegerValue]];
+    query=[query matchingPredicate:[NSPredicate predicateWithFormat:@"identifier == %@ AND label == %@",node[@"identifier"] ?: @"",node[@"label"] ?: @""]];
+    NSUInteger inspected=0,matches=0;BOOL visible=NO;
+    for(XCUIElement *element in query.allElementsBoundByIndex) {
+        if(++inspected>32 || CACurrentMediaTime()>=deadline)return NO;
+        CGRect f=element.frame;NSArray *a=node[@"frame"];
+        if(f.origin.x!=[a[0] doubleValue]||f.origin.y!=[a[1] doubleValue]||f.size.width!=[a[2] doubleValue]||f.size.height!=[a[3] doubleValue])continue;
+        matches++;visible=element.exists && element.hittable;
+    }
+    return CACurrentMediaTime()<deadline && matches==1 && visible;
 }
 static BOOL FBAllowAlert(XCUIElement *alert) {
     for (NSString *label in @[
@@ -187,6 +221,9 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
 - (BOOL)runWithTestCase:(XCTestCase *)testCase
             environment:(NSDictionary<NSString *, NSString *> *)env
                   error:(NSError **)error {
+    NSTimeInterval runStarted=CACurrentMediaTime();
+    FBReadOnlyPolicy *policy = [[FBReadOnlyPolicy alloc] initWithEnvironment:env];
+    if (!policy.valid) { if (error) *error=FBError(@"Invalid read-only safety configuration"); return NO; }
     NSString *bundle = env[@"BUNDLEID"];
     NSInteger minutes = [env[@"duration"] integerValue];
     if (!bundle.length || minutes < 1) {
@@ -223,7 +260,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
         [[XCUIApplication alloc] initWithBundleIdentifier:@"com.apple.springboard"];
     id monitor = [testCase addUIInterruptionMonitorWithDescription:@"Fastbot permissions"
                                                            handler:^BOOL(XCUIElement *alert) {
-                                                               return FBAllowAlert(alert);
+                                                               return policy.readOnly ? NO : FBAllowAlert(alert);
                                                            }];
     if (!engine || !audit) {
         if (error)
@@ -241,7 +278,12 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
     NSString *selectionExhaustedContext = nil;
     NSString *lastXML = nil;
     NSMutableSet *diagnosticPages = [NSMutableSet set];
-    NSTimeInterval deadline = CACurrentMediaTime() + minutes * 60;
+    NSTimeInterval deadline = runStarted + minutes * 60;
+    FBBusinessDepth *business=[[FBBusinessDepth alloc] initWithEnvironment:env startTime:runStarted deadline:deadline];
+    if(!business.valid){[audit closeFile];[engine close];[testCase removeUIInterruptionMonitor:monitor];if(error)*error=FBError(@"Invalid bounded business profile");return NO;}
+    BOOL finalSnapshotAvailable=NO;
+    NSMutableSet *executedExcluded=[NSMutableSet set];
+    NSArray *excludedModules=[NSJSONSerialization JSONObjectWithData:[(env[@"FASTBOT_BLOCKED_MODULES"] ?: @"[]") dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
     @try {
         NSMutableDictionary *launch = [NSMutableDictionary dictionary];
         for (NSString *pair in [env[@"launchenv"] componentsSeparatedByString:@":"]) {
@@ -254,8 +296,14 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
         [app launch];
         NSLog(@"SOURCE_ENGINE engine=android-reuseq-source tree=xctest-accessibility seed=42 artifact=%@",
               directory);
+        FBAudit(audit,@{@"kind":@"safety_profile",@"readOnly":@(policy.readOnly),@"automaticAlerts":@(!policy.readOnly),
+            @"reviewedLabelsOnly":@(policy.readOnly),@"noveltySeconds":@(policy.noveltySeconds),
+            @"measurement":business.configured?@"business_profile":@"accessibility_context_novelty",@"businessCoverageClaimed":@(business.configured),@"noveltyContextOnly":@(!business.configured)});
         while (CACurrentMediaTime() < deadline) {
             @autoreleasepool {
+                if(business.configured && [business expiredAtTime:CACurrentMediaTime()]) {
+                    stopReason=@"business_depth_timeout";runError=FBError(@"Business transition or novelty idle reached 180 seconds");break;
+                }
                 NSDictionary *stop = [NSJSONSerialization JSONObjectWithData:
                     [NSData dataWithContentsOfFile:stopPath] ?: [NSData data] options:0 error:nil];
                 if ([stop[@"runID"] isEqualToString:runID] &&
@@ -265,12 +313,21 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     FBAudit(audit, @{@"kind":@"stop_requested", @"reason":stopReason});
                     break;
                 }
-                if (springboard.alerts.firstMatch.exists && FBAllowAlert(springboard.alerts.firstMatch))
+                if (policy.readOnly && (springboard.alerts.firstMatch.exists || app.alerts.firstMatch.exists || app.sheets.firstMatch.exists)) {
+                    stopReason=@"readonly_alert_blocked";
+                    runError=FBError(@"Read-only safety gate blocks unreviewed modal alert or sheet");
+                    FBAudit(audit,@{@"kind":@"safety_gate",@"reason":stopReason});
+                    break;
+                }
+                if (!policy.readOnly && springboard.alerts.firstMatch.exists && FBAllowAlert(springboard.alerts.firstMatch))
                     continue;
-                if (app.alerts.firstMatch.exists && FBAllowAlert(app.alerts.firstMatch))
+                if (!policy.readOnly && app.alerts.firstMatch.exists && FBAllowAlert(app.alerts.firstMatch))
                     continue;
-                if (app.state != XCUIApplicationStateRunningForeground)
+                if (app.state != XCUIApplicationStateRunningForeground) {
+                    [business invalidatePending];finalSnapshotAvailable=NO;
+                    if(!FBCheckDispatch(business,CACurrentMediaTime(),&stopReason,&runError,audit))break;
                     [app activate];
+                }
                 NSError *snapshotError = nil;
                 NSTimeInterval started = CACurrentMediaTime();
                 id<XCUIElementSnapshot> snapshot = [app snapshotWithError:&snapshotError];
@@ -280,8 +337,21 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                 NSArray *viewport=@[@(viewportFrame.origin.x),@(viewportFrame.origin.y),@(viewportFrame.size.width),@(viewportFrame.size.height)];
                 NSMutableDictionary *normalized = [FBNormalize(snapshot, 0, &remaining, @[], &inputVisible, viewport) mutableCopy];
                 if (normalized) normalized[@"inputVisible"] = @(inputVisible);
+                if(business.configured && normalized && remaining>0 && !snapshotError) {
+                    NSTimeInterval visibilityDeadline=MIN(deadline,CACurrentMediaTime()+3);
+                    NSDictionary *observed=[business snapshotByResolvingVisibility:normalized resolver:^BOOL(NSDictionary *node) {
+                        return FBObservationVisible(app,node,visibilityDeadline);
+                    }];
+                    if(observed && CACurrentMediaTime()<visibilityDeadline)normalized=[observed mutableCopy];
+                    else { normalized=nil;FBAudit(audit,@{@"kind":@"business_observation_rejected",@"reason":@"visibility_unavailable_or_bounded"}); }
+                }
+                if(normalized && remaining>0 && !snapshotError) {
+                    NSTimeInterval observedAt=CACurrentMediaTime();
+                    [business observeSnapshot:normalized foreground:app.state==XCUIApplicationStateRunningForeground atTime:observedAt];
+                    finalSnapshotAvailable=observedAt<deadline && app.state==XCUIApplicationStateRunningForeground;
+                } else finalSnapshotAvailable=NO;
                 NSDictionary *page =
-                    normalized ? [FBTreeAdapter pageFromSnapshot:normalized bundleID:bundle] : nil;
+                    normalized ? [FBTreeAdapter pageFromSnapshot:[policy projectSnapshot:normalized] bundleID:bundle] : nil;
                 if (normalized && remaining > 0) {
                     failures = 0;
                     NSDictionary *effect = [guard observeSnapshot:normalized];
@@ -305,7 +375,21 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                         break;
                     }
                 }
-                BOOL canGoBack=app.state == XCUIApplicationStateRunningForeground;
+                if(!FBCheckDispatch(business,CACurrentMediaTime(),&stopReason,&runError,audit))break;
+                if (!business.configured && page && remaining>0 && [policy knownContextExpired:page atTime:CACurrentMediaTime()]) {
+                    stopReason=@"known_context_timeout";
+                    FBAudit(audit,@{@"kind":@"safety_gate",@"reason":stopReason,@"noveltySeconds":@(policy.noveltySeconds),@"measurement":@"accessibility_context_novelty"});
+                    runError=FBError(@"No new accepted accessibility context within configured novelty budget");
+                    break;
+                }
+                NSDictionary *reviewedBack=nil;
+                if (policy.readOnly) for (NSDictionary *candidate in candidates) {
+                    if ([@[@"返回",@"Back",@"后退",@"关闭",@"Close",@"取消",@"Cancel"] containsObject:candidate[@"label"]] && [candidate[@"clickable"] boolValue]) {
+                        if (reviewedBack) { reviewedBack=nil; break; }
+                        reviewedBack=candidate;
+                    }
+                }
+                BOOL canGoBack=policy.readOnly ? reviewedBack!=nil : app.state == XCUIApplicationStateRunningForeground;
                 NSString *actionContext=[guard exhaustionContextForCandidates:candidates canGoBack:canGoBack];
                 if (selectionExhausted && ![selectionExhaustedContext isEqual:actionContext])
                     selectionExhausted = NO;
@@ -352,7 +436,10 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     NSLog(@"SOURCE_RECOVERY attempt=%lu reason=no_available_action",
                           (unsigned long)recoveries);
                     [guard clearPending];
+                    [business invalidatePending];finalSnapshotAvailable=NO;
+                    if(!FBCheckDispatch(business,CACurrentMediaTime(),&stopReason,&runError,audit))break;
                     [app terminate];
+                    if(!FBCheckDispatch(business,CACurrentMediaTime(),&stopReason,&runError,audit))break;
                     [app launch];
                     failures = 0;
                     [NSThread sleepForTimeInterval:MAX(throttle, 0.5)];
@@ -389,10 +476,14 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     tree.lifetime = XCTAttachmentLifetimeKeepAlways;
                     [testCase addAttachment:tree];
                 }
+                // Leave time for the outcome snapshot before the run deadline.
+                if(CACurrentMediaTime()>=deadline-2){[NSThread sleepForTimeInterval:0.1];continue;}
                 NSError *decisionError = nil;
+                NSMutableArray *exclusions=[[guard exclusionsForCandidates:candidates] mutableCopy];
+                if (policy.readOnly && !reviewedBack) [exclusions addObject:@{@"act":@"BACK"}];
                 NSDictionary *action = [engine nextActionForXML:lastXML
                                                         pageKey:page[@"pageKey"]
-                                               excludingActions:[guard exclusionsForCandidates:candidates]
+                                               excludingActions:exclusions
                                                           error:&decisionError];
                 if (!action) {
                     stopReason = @"engine_error";
@@ -407,7 +498,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                 NSMutableDictionary *targetDiagnostic=[NSMutableDictionary dictionary];
                 NSString *act = action[@"act"];
                 NSString *state = [action[@"sid"] length] ? action[@"sid"] : page[@"pageKey"];
-                BOOL executed = NO;
+                BOOL executed = NO, businessClickAllowed=NO;
                 NSString *navigationMethod = nil;
                 NSString *reason = @"unsupported_action";
                 if ([act isEqualToString:@"NOP"] &&
@@ -416,7 +507,8 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     selectionExhaustedContext = actionContext;
                     reason = @"no_available_action";
                 }
-                if ([act isEqualToString:@"BACK"]) {
+                if(!FBCheckDispatch(business,CACurrentMediaTime(),&stopReason,&runError,audit))break;
+                if ([act isEqualToString:@"BACK"] && !policy.readOnly) {
                     navigationMethod = FBBackButton(app) ? @"native_button" : page[@"escapeGesture"];
                     executed = FBBack(app, page[@"escapeGesture"]);
                     reason = @"no_native_back_target";
@@ -425,25 +517,53 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     executed = YES;
                 } else if ([act isEqualToString:@"RESTART"]) {
                     [app terminate];
+                    if(!FBCheckDispatch(business,CACurrentMediaTime(),&stopReason,&runError,audit))break;
                     [app launch];
                     executed = YES;
                 } else {
-                    NSDictionary *target = [FBTreeAdapter targetForAction:action candidates:candidates];
+                    NSDictionary *effectiveAction=action;
+                    if (policy.readOnly && [act isEqual:@"BACK"] && reviewedBack) {
+                        effectiveAction=@{@"act":@"CLICK",@"pos":reviewedBack[@"bounds"]};
+                        navigationMethod=@"reviewed_native_button";
+                    }
+                    NSDictionary *target = [FBTreeAdapter targetForAction:effectiveAction candidates:candidates];
+                    if (policy.readOnly && target) {
+                        NSError *freshError=nil;
+                        id<XCUIElementSnapshot> fresh=[app snapshotWithError:&freshError];
+                        NSUInteger freshRemaining=5000;
+                        BOOL freshInput=NO;
+                        CGRect f=fresh.frame;
+                        NSDictionary *freshRaw=FBNormalize(fresh,0,&freshRemaining,@[],&freshInput,@[@(f.origin.x),@(f.origin.y),@(f.size.width),@(f.size.height)]);
+                        // Validate every alternative before a live query can resolve it. Never fall back on a failed raw snapshot.
+                        NSArray *alternatives=target[@"alternatives"] ?: @[target];
+                        BOOL allowed=freshRaw!=nil && freshRemaining>0 && !freshError;
+                        for (NSDictionary *candidate in alternatives)
+                            if (![policy allowsAction:effectiveAction target:candidate inSnapshot:freshRaw]) allowed=NO;
+                        if (!allowed) { target=nil; targetDiagnostic[@"reason"]=@"readonly_fresh_snapshot_rejected"; }
+                    }
+                    if(!FBCheckDispatch(business,CACurrentMediaTime(),&stopReason,&runError,audit))break;
                     NSDictionary *resolvedTarget=nil;
                     XCUIElement *element = target ? FBFreshTarget(app, target, &resolvedTarget, targetDiagnostic) : nil;
                     target = resolvedTarget ?: target;
                     selectedTarget = target;
                     if (!selectionExhausted)
-                        reason = target ? @"target_stale_or_not_hittable" : @"no_unique_action_target";
+                        reason = targetDiagnostic[@"reason"] ?: (target ? @"target_stale_or_not_hittable" : @"no_unique_action_target");
+                    if (policy.readOnly && element && (springboard.alerts.firstMatch.exists || app.alerts.firstMatch.exists || app.sheets.firstMatch.exists)) {
+                        element=nil;
+                        reason=@"readonly_alert_blocked";
+                        targetDiagnostic[@"reason"]=reason;
+                    }
+                    if(!FBCheckDispatch(business,CACurrentMediaTime(),&stopReason,&runError,audit))break;
                     if (element) {
-                        if ([act isEqualToString:@"CLICK"]) {
+                        businessClickAllowed=policy.readOnly && [act isEqual:@"CLICK"] && [effectiveAction[@"act"] isEqual:@"CLICK"];
+                        if ([effectiveAction[@"act"] isEqualToString:@"CLICK"]) {
                             [element tap];
                             NSString *text = action[@"text"];
-                            if ([target[@"editable"] boolValue] && [text isKindOfClass:NSString.class] &&
+                            if (!policy.readOnly && [target[@"editable"] boolValue] && [text isKindOfClass:NSString.class] &&
                                 text.length && text.length <= 128)
                                 [element typeText:text];
                             executed = YES;
-                        } else if ([act isEqualToString:@"LONG_CLICK"]) {
+                        } else if (!policy.readOnly && [act isEqualToString:@"LONG_CLICK"]) {
                             [element pressForDuration:1];
                             executed = YES;
                         } else if ([target[@"scrollable"] boolValue]) {
@@ -464,6 +584,11 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                         }
                     }
                 }
+                [business recordAction:action target:selectedTarget allowed:businessClickAllowed executed:executed atTime:CACurrentMediaTime()];
+                if(executed) {
+                    finalSnapshotAvailable=NO;
+                    if([excludedModules containsObject:selectedTarget[@"label"] ?: @""])[executedExcluded addObject:selectedTarget[@"label"]];
+                }
                 NSMutableDictionary *record = [@{
                     @"kind" : @"action",
                     @"state" : state,
@@ -482,7 +607,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     record[@"liveMatchCount"] = selectedTarget[@"liveMatchCount"] ?: @1;
                 }
                 record[@"inferredCandidateCount"] = @([[candidates filteredArrayUsingPredicate:
-                    [NSPredicate predicateWithFormat:@"recognition == %@", @"inferred_label"]] count]);
+                    [NSPredicate predicateWithFormat:@"recognition IN %@", @[@"inferred_label",@"reviewed_inferred_label"]]] count]);
                 if (action[@"pos"])
                     record[@"bounds"] = action[@"pos"];
                 if ([act isEqualToString:@"BACK"])
@@ -510,6 +635,10 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
         }
         success =
             [stopReason isEqualToString:@"time_budget"] && CACurrentMediaTime() >= deadline && steps > 0;
+        if(business.configured && ![[business qualityAtTime:CACurrentMediaTime() finalSnapshotAvailable:finalSnapshotAvailable][@"passed"] boolValue]) {
+            success=NO;if(!runError)runError=FBError(@"Business depth or 180-second exploration gate failed");
+            if([stopReason isEqual:@"time_budget"])stopReason=@"business_depth_failed";
+        }
         if (!success && !runError)
             runError = FBError(@"Source exploration ended without completing its budget");
     } @catch (NSException *exception) {
@@ -519,18 +648,33 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
         [testCase removeUIInterruptionMonitor:monitor];
         NSUInteger states = engine.stateCount;
         [engine close];
+        NSMutableDictionary *quality=[[business qualityAtTime:CACurrentMediaTime() finalSnapshotAvailable:finalSnapshotAvailable] mutableCopy];
+        quality[@"excluded_modules"]=excludedModules ?: @[];
+        quality[@"exclusion_runtime_verified"]=@(policy.readOnly && policy.valid);
+        quality[@"executed_excluded_modules"]=[executedExcluded.allObjects sortedArrayUsingSelector:@selector(compare:)];
         FBAudit(audit, @{
             @"kind" : @"summary",
             @"executed" : @(steps),
             @"rejected" : @(rejected),
             @"states" : @(states),
             @"completed" : @(success),
+            @"elapsedSeconds":@(CACurrentMediaTime()-runStarted),
+            @"finalSnapshotAvailable":@(finalSnapshotAvailable),
             @"stopReason" : stopReason,
+            @"readOnly" : @(policy.readOnly),
+            @"measurement" : business.configured?@"business_profile":@"accessibility_context_novelty",
+            @"businessCoverageClaimed" : @(business.configured),
+            @"business_profile_configured":@(business.configured),
+            @"noveltyContextOnly" : @(!business.configured),
+            @"exploration_quality":quality,
+            @"excluded_modules":excludedModules ?: @[],
+            @"exclusion_runtime_verified":@(policy.readOnly && policy.valid),
+            @"executed_excluded_modules":[executedExcluded.allObjects sortedArrayUsingSelector:@selector(compare:)],
             @"noEffectCount" : @(guard.noEffectCount),
             @"progressCount" : @(guard.progressCount),
             @"blockedActionCount" : @(guard.blockedCount),
             @"recoveries" : @(recoveries),
-            @"finalOutcomePending" : @(steps > guard.noEffectCount + guard.progressCount)
+            @"finalOutcomePending" : @(!finalSnapshotAvailable || business.finalOutcomePending || steps > guard.noEffectCount + guard.progressCount)
         });
         [audit closeFile];
         NSData *data = [NSData dataWithContentsOfFile:auditPath];

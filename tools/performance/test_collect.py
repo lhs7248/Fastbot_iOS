@@ -58,7 +58,10 @@ class CollectorProcessTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as tmp:
    root=pathlib.Path(tmp);fake=root/'pmd';out=root/'out'
    fake.write_text('#!'+sys.executable+'\nimport sys,json,time\nfrom pathlib import Path\np=Path(sys.argv[sys.argv.index("--output")+1])\n'+body);fake.chmod(0o755)
-   r=subprocess.run([sys.executable,str(pathlib.Path(__file__).with_name('collect.py')),'--pmd',str(fake),'--udid','fake','--process','app','--interval','0.5','--seconds',str(seconds),'--out',str(out),'--ready-file',str(root/'ready.json')],capture_output=True,text=True,timeout=15)
+   from host_device_lock import HostDeviceLock
+   import os
+   with HostDeviceLock('ios','fake','fixture',root=root/'locks') as lock:
+    r=subprocess.run([sys.executable,str(pathlib.Path(__file__).with_name('collect.py')),'--pmd',str(fake),'--udid','fake','--process','app','--interval','0.5','--seconds',str(seconds),'--out',str(out),'--ready-file',str(root/'ready.json')],env={**os.environ,'FASTBOT_DEVICE_LOCK_FD':str(lock.fd)},pass_fds=lock.inherited_fds,capture_output=True,text=True,timeout=15)
    rows=[json.loads(l) for l in (out/'samples.jsonl').read_text().splitlines()]
    meta=json.loads((out/'collector-summary.json').read_text())
    meta['readyAcknowledgement']=json.loads((root/'ready.json').read_text()) if (root/'ready.json').exists() else None

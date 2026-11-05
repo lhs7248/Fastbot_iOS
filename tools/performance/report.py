@@ -80,6 +80,42 @@ def summarize_samples(samples, interval_seconds=5, duration_seconds=None, growth
                 growthThresholds=growth_thresholds,segments=out)
 
 
+def summarize_cpu(rows,interval,duration):
+    try:
+        from .collect import CpuTracker
+    except ImportError:
+        from collect import CpuTracker
+    tracker=CpuTracker();good=[];bad=False;unsupported=missing=0;previous_time=None;segments=[]
+    for row in rows:
+        elapsed=row.get('elapsedSeconds');counters=row.get('cpuCounters')
+        if isinstance(counters,dict):cpu=tracker.observe(counters);row['cpu']=cpu
+        else:cpu=row.get('cpu',{});missing+=not bool(cpu)
+        status=cpu.get('status')
+        if status=='unsupported':unsupported+=1
+        if not number(elapsed) or elapsed<0 or elapsed>duration or (previous_time is not None and elapsed<=previous_time):bad=True
+        if status=='ok':
+            rate,span=cpu.get('percentOfCore'),cpu.get('intervalSeconds')
+            # procAge is the device clock. Host serialization timestamps cannot
+            # manufacture coverage for a buffered sample outside this window.
+            if (not number(rate) or rate<0 or not number(span) or span<=0 or previous_time is None
+                    or abs(span-(elapsed-previous_time))>max(.1,interval*.2)):
+                bad=True
+            else:
+                good.append((elapsed,rate))
+                identity=(row.get('pid'),row.get('segmentId'))
+                if not segments or identity!=(segments[-1]['pid'],segments[-1]['segmentId']):segments.append({'pid':identity[0],'segmentId':identity[1]})
+        elif not(status=='warmup' and previous_time is None):bad=True
+        previous_time=elapsed if number(elapsed) else previous_time
+    expected=max(1,math.floor(duration/interval))
+    slots={int(round(t/interval)) for t,_ in good if 1<=round(t/interval)<=math.floor(duration/interval)}
+    gap=max([b-a for a,b in zip([0]+[t for t,_ in good],[t for t,_ in good]+[duration])] or [duration])
+    status=('ok' if not bad and len(good)>=2 and len(slots)>=expected and gap<=interval*1.5
+            else 'unsupported' if rows and unsupported==len(rows) else 'missing' if not rows or missing==len(rows)
+            else 'incomplete' if good else 'unavailable')
+    return dict(quality=status,definition='one_core_100_percent',source='delta(cpuTotalUser+cpuTotalSystem)/delta(procAge), all nanoseconds',
+                expectedSampleCount=expected,validSampleCount=len(good),coverage=min(1,len(slots)/expected),maxGapSeconds=gap,
+                segments=segments,peakPercentOfCore=max([rate for _,rate in good],default=None),durationSeconds=duration)
+
 def read_json(path, default):
     if not path.exists(): return default
     try: return json.loads(path.read_text(encoding='utf-8'))
@@ -124,8 +160,13 @@ def generate_report(results_dir):
         try: duration=(datetime.fromisoformat(capture['endedAt'].replace('Z','+00:00'))-datetime.fromisoformat(capture['startedAt'].replace('Z','+00:00'))).total_seconds()
         except (ValueError,TypeError) as exc: raise ValueError('Invalid run start/end timestamp') from exc
     summary=summarize_samples(rows,collector.get('intervalSeconds',run.get('sampleIntervalSeconds',run.get('memoryIntervalSeconds',5))),duration,run.get('memoryGrowthThresholds'))
+    summary.update(run_id=run.get('run_id'),bundleId=run.get('bundleId'),process=run.get('process'))
     summary['collector']=collector
+    summary['cpu']=summarize_cpu(rows,summary['intervalSeconds'],summary['durationSeconds'])
+    summary['cpuRequired']=run.get('cpuRequired',True)
+    summary['measurementScope']='memory_and_cpu' if summary['cpuRequired'] else 'memory_only'
     if collector.get('failure') and summary['quality']=='ok': summary['quality']='incomplete'
+    summary['fullMetricsPassed']=summary['cpuRequired'] and summary['quality']=='ok' and summary['cpu']['quality']=='ok'
     errors=monitor.get('errors',[])
     if not isinstance(errors,list) or any(not isinstance(e,dict) for e in errors): raise ValueError('monitor errors must be an array of objects')
     actions=[]; log=root/'monitor/fastbot.log'
@@ -136,8 +177,10 @@ def generate_report(results_dir):
     monitor_exit=monitor.get('exitCode',run.get('monitorExitCode',run.get('exitCode')))
     log_quality='unavailable' if not monitor or not number(monitor.get('targetLogLines')) or monitor.get('targetLogLines',0)<=0 else ('ok' if monitor.get('deviceStreamReady') is True and ((monitor.get('status') in ('passed','ok','completed','no_js_error_observed') and monitor_exit==0) or (monitor.get('status')=='js_error' and monitor_exit==2)) else 'incomplete')
     outcome='unknown' if monitor_exit is None else ('passed' if monitor_exit==0 else 'failed')
+    native=run.get('nativeCrash') if isinstance(run.get('nativeCrash'),dict) else {}
+    native_findings=native.get('findings') if isinstance(native.get('findings'),list) else []
     issues={'testOutcome':outcome,'logQuality':log_quality,
-            'memoryQuality':summary['quality'],'memoryRisk':summary['risk'],'nativeCrashStatus':'unverified',
+            'cpuQuality':summary['cpu']['quality'],'memoryQuality':summary['quality'],'memoryRisk':summary['risk'],'nativeCrashStatus':native.get('status','not_evaluated'),'nativeFindings':native_findings,
             'errors':errors,'actions':actions,'pidRestarts':[s for i,s in enumerate(summary['segments']) if i and (s['pid'],s['segmentId'])!=(summary['segments'][i-1]['pid'],summary['segments'][i-1]['segmentId'])]}
     esc=lambda v:html.escape(str(v),quote=True)
     timeline=[]
@@ -150,6 +193,7 @@ def generate_report(results_dir):
             except (ValueError,TypeError): pass
         timeline.append({'timestamp':instant.astimezone(timezone.utc).isoformat().replace('+00:00','Z') if instant else None,
                          'sortTime':instant.timestamp() if instant else None,'kind':kind,'details':payload})
+    for e in native_findings:add_event(e.get('timestamp'),'Native OS report',e)
     for e in errors: add_event(e.get('observedAt'), 'JavaScript / monitor error',e)
     for a in actions: add_event(a['timestamp'],'Action',a)
     for segment in issues['pidRestarts']:
@@ -172,6 +216,9 @@ def generate_report(results_dir):
     with (root/'performance/memory.csv').open('w',newline='',encoding='utf-8') as stream:
         fields=['timestamp','elapsedSeconds','pid','segmentId','status','physicalFootprintBytes','residentBytes','reason']; writer=csv.DictWriter(stream,fieldnames=fields); writer.writeheader()
         for r in rows: writer.writerow({k:(r.get('metrics',{}).get(k,'') if k in ('physicalFootprintBytes','residentBytes') else r.get(k,'')) for k in fields})
+    with (root/'performance/cpu.csv').open('w',newline='',encoding='utf-8') as stream:
+        writer=csv.writer(stream);writer.writerow(['timestamp','elapsedSeconds','pid','segmentId','status','percentOfCore'])
+        for row in rows:writer.writerow([row.get('timestamp'),row.get('elapsedSeconds'),row.get('pid'),row.get('segmentId'),row.get('cpu',{}).get('status','missing'),row.get('cpu',{}).get('percentOfCore')])
     page=render_report(run,monitor,collector,summary,issues,rows,root)
     (root/'report.html').write_text(page,encoding='utf-8')
     return {'summary':summary,'issues':issues,'reportPath':str(root/'report.html')}

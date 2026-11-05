@@ -51,6 +51,16 @@
             value = "${throttle}"
             isEnabled = "YES">
          </EnvironmentVariable>
+         <EnvironmentVariable key = "FASTBOT_BUSINESS_PROFILE" value = "${FASTBOT_BUSINESS_PROFILE}" isEnabled = "YES">
+         </EnvironmentVariable>
+         <EnvironmentVariable key = "FASTBOT_READ_ONLY" value = "${FASTBOT_READ_ONLY}" isEnabled = "YES">
+         </EnvironmentVariable>
+         <EnvironmentVariable key = "FASTBOT_ALLOWED_LABELS" value = "${FASTBOT_ALLOWED_LABELS}" isEnabled = "YES">
+         </EnvironmentVariable>
+         <EnvironmentVariable key = "FASTBOT_BLOCKED_MODULES" value = "${FASTBOT_BLOCKED_MODULES}" isEnabled = "YES">
+         </EnvironmentVariable>
+         <EnvironmentVariable key = "FASTBOT_NOVELTY_SECONDS" value = "${FASTBOT_NOVELTY_SECONDS}" isEnabled = "YES">
+         </EnvironmentVariable>
       </EnvironmentVariables>
       <Testables>
          <TestableReference
