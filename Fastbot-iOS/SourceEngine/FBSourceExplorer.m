@@ -520,7 +520,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                 NSMutableArray *exclusions=[[guard selectionExclusionsForCandidates:candidates] mutableCopy];
                 if (policy.readOnly && !reviewedBack) [exclusions addObject:@{@"act":@"BACK"}];
                 NSDictionary *action = [engine nextActionForXML:lastXML
-                                                        pageKey:page[@"pageKey"]
+                                                        pageKey:page[@"activityKey"] ?: page[@"pageKey"]
                                                excludingActions:exclusions
                                                           error:&decisionError];
                 if (!action) {

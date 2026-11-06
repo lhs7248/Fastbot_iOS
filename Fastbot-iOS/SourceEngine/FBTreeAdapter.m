@@ -204,6 +204,15 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
     [xml appendString:@"</node>"];
     [structure appendString:@")"];
 }
+static void activityHeaders(NSDictionary *node, NSArray *viewport, NSMutableSet *titles) {
+    if (![node isKindOfClass:NSDictionary.class] || !numbers(viewport)) return;
+    NSArray *f=node[@"frame"];NSString *label=str(node[@"label"]);
+    if (numbers(f) && [str(node[@"kind"]) isEqual:@"staticText"] && label.length &&
+        [f[1] doubleValue]>=20 && [f[1] doubleValue]<100 && [f[2] doubleValue]>0 && [f[3] doubleValue]>0 && [f[3] doubleValue]<=60 &&
+        fabs([f[0] doubleValue]+[f[2] doubleValue]/2-[viewport[0] doubleValue]-[viewport[2] doubleValue]/2)<24)
+        [titles addObject:label];
+    for (NSDictionary *child in node[@"children"]) activityHeaders(child,viewport,titles);
+}
 @implementation FBTreeAdapter
 + (BOOL)consumeSnapshotNodeAtDepth:(NSUInteger)depth remaining:(NSUInteger *)remaining {
     if (depth>60) { *remaining=0; return NO; }
@@ -276,7 +285,11 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
         hash ^= bytes[i];
         hash *= 1099511628211ULL;
     }
+    NSMutableSet *headers=[NSMutableSet set];activityHeaders(snapshot,[snapshot isKindOfClass:NSDictionary.class]?snapshot[@"frame"]:nil,headers);
+    NSString *activityKey=headers.count==1 ? [NSString stringWithFormat:@"%@/header/%@",str(bundleID),headers.anyObject] :
+        [NSString stringWithFormat:@"ios-source-%016llx",(unsigned long long)hash];
     return @{
+        @"activityKey":activityKey,
         @"xml" : xml,
         @"pageKey" : [NSString stringWithFormat:@"ios-source-%016llx", (unsigned long long)hash],
         @"candidates" : candidates,
