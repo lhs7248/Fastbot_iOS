@@ -1,0 +1,29 @@
+{
+  "source": "Fastbot_Android/tools/stability/standard_report.py",
+  "sha256": "40c7c5b24d49814286c566b9f0153c7d7bec7dc3d017e2665dab8f22da78e31d",
+  "style": "body{font:16px/1.7 system-ui;background:#f3f5f8;color:#243047}main{max-width:1200px;margin:20px auto;background:white;padding:25px}svg{width:100%;background:#f8fafc}article.sample-record{display:none}article.sample-record:target{display:block}article{border:1px solid #ddd;padding:15px;margin:14px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere}.columns{display:grid;grid-template-columns:1fr 1fr;gap:16px}img{max-width:100%;max-height:600px}table{border-collapse:collapse;width:100%}details{margin:12px 0}summary{cursor:pointer;font-weight:600}pre{max-height:420px;overflow:auto}td,th{padding:8px;border:1px solid #ddd}a{color:#2563eb;margin:4px;display:inline-block}.note{background:#fff3d7;padding:14px}@media(max-width:700px){.columns{display:block}}.metric-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:20px 0}.metric-card{background:#f6f8fb;border-radius:12px;padding:20px 12px;min-width:0;text-align:center}.metric-card strong{display:block;font-size:27px;overflow-wrap:anywhere}.metric-card span{display:block;color:#64748b;font-size:14px;margin-top:8px}.verdict{padding:18px;border-radius:10px}.verdict.passed{background:#e8f6ec}.verdict.warning{background:#fff3d7}.verdict p{margin-bottom:0}@media(max-width:700px){.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}} ",
+  "headings": [
+    "环境、配置与验收",
+    "业务覆盖与边界",
+    "系统采样质量",
+    "内存坐标与操作关联",
+    "最大内存增量区间",
+    "专项诊断",
+    "CPU坐标与操作关联",
+    "异常与崩溃证据",
+    "CPU测量",
+    "故障与恢复",
+    "采样点与操作记录",
+    "证据与缺失项"
+  ],
+  "cards": [
+    "实际原生时长",
+    "业务页",
+    "不同详情",
+    "系统故障候选记录（未去重事故）",
+    "CPU区间均值最大值·单核100%",
+    "内存采样覆盖",
+    "首段前5点均值",
+    "内存峰值"
+  ]
+}

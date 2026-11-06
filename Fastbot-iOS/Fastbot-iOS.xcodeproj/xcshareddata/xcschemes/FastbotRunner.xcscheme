@@ -51,6 +51,8 @@
             value = "${throttle}"
             isEnabled = "YES">
          </EnvironmentVariable>
+         <EnvironmentVariable key = "FASTBOT_PRESERVE_PROCESS" value = "${FASTBOT_PRESERVE_PROCESS}" isEnabled = "YES">
+         </EnvironmentVariable>
          <EnvironmentVariable key = "FASTBOT_BUSINESS_PROFILE" value = "${FASTBOT_BUSINESS_PROFILE}" isEnabled = "YES">
          </EnvironmentVariable>
          <EnvironmentVariable key = "FASTBOT_READ_ONLY" value = "${FASTBOT_READ_ONLY}" isEnabled = "YES">

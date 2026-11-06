@@ -1,0 +1,3 @@
+#import <Foundation/Foundation.h>
+#import "FBExplorationGuard.h"
+int main(){@autoreleasepool{FBExplorationGuard*g=[FBExplorationGuard new];[g observeSnapshot:@{@"kind":@"button",@"label":@"Browse",@"frame":@[@0,@0,@100,@40]}];NSDictionary*c=@{@"clickable":@YES,@"bounds":@[@0,@0,@100,@40]};NSDictionary*a=@{@"act":@"CLICK",@"pos":c[@"bounds"]};[g recordAction:a executed:NO reason:@"no_hittable_target"];if(![g hasAvailableActionForCandidates:@[c] canGoBack:NO]){NSLog(@"FAIL transient rejection removed candidate immediately");return 1;}[g recordAction:a executed:NO reason:@"no_hittable_target"];if([g hasAvailableActionForCandidates:@[c] canGoBack:NO])return 2;NSLog(@"bounded feedback passed");}return 0;}

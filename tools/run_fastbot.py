@@ -78,9 +78,9 @@ MUTATION_WORDS = ('取消订单',
 
 def load_settings(values):
     if not isinstance(values,dict):raise ValueError('configuration must be an object')
-    allowed={'cpu_required','device','bundle_id','process','team','pmd','minutes','throttle','sample_interval','memory_growth_rate','memory_growth_ratio','engine','read_only','allowed_labels','blocked_modules','novelty_seconds','business_profile'}
+    allowed={'collection_minutes','preserve_process','cpu_required','device','bundle_id','process','team','pmd','minutes','throttle','sample_interval','memory_growth_rate','memory_growth_ratio','engine','read_only','allowed_labels','blocked_modules','novelty_seconds','business_profile'}
     if set(values)-allowed:raise ValueError('unknown configuration keys: '+', '.join(sorted(set(values)-allowed)))
-    result={'cpu_required':True,'read_only':True,'allowed_labels':[],'blocked_modules':[],'novelty_seconds':180,'minutes':10,'throttle':300,'sample_interval':5,'memory_growth_rate':None,'memory_growth_ratio':None,**values}
+    result={'preserve_process':False,'cpu_required':True,'read_only':True,'allowed_labels':[],'blocked_modules':[],'novelty_seconds':180,'minutes':10,'throttle':300,'sample_interval':5,'memory_growth_rate':None,'memory_growth_ratio':None,**values}
     result.setdefault('engine','source')
     if result['engine'] not in ('source','legacy'):raise ValueError('engine must be source or legacy')
     for key in ('device','bundle_id','process','team'):
@@ -89,6 +89,8 @@ def load_settings(values):
     for key,pattern in [('device',r'[A-Za-z0-9._:-]+'),('bundle_id',r'[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*'),('team',r'[A-Za-z0-9]+')]:
         if not re.fullmatch(pattern,result[key]):raise ValueError('invalid '+key)
     if '/' in result['process']:raise ValueError('process must be an executable name')
+    if type(result['preserve_process']) is not bool:raise ValueError('preserve_process must be boolean')
+    if result['preserve_process'] and (result['engine']!='source' or not result['read_only']):raise ValueError('preserve_process requires source read_only')
     if type(result['cpu_required']) is not bool:raise ValueError('cpu_required must be boolean')
     if type(result['read_only']) is not bool:raise ValueError('read_only must be boolean')
     if result['read_only'] and result['engine']=='legacy':raise ValueError('legacy engine does not enforce read_only')
@@ -100,6 +102,12 @@ def load_settings(values):
     if not result['read_only'] and result['blocked_modules']:raise ValueError('blocked_modules requires read_only')
     if 'pmd' in result and (not isinstance(result['pmd'],str) or not result['pmd'] or any(ord(ch)<32 or ord(ch)==127 for ch in result['pmd'])):raise ValueError('invalid pmd')
     if type(result['minutes']) is not int or not 1<=result['minutes']<=1440:raise ValueError('minutes must be a positive integer')
+    if 'collection_minutes' in result:
+        duration=result['collection_minutes']
+        if type(duration) is not int or not result['minutes']<=duration<=1440:
+            raise ValueError('collection_minutes must be integer between minutes and 1440')
+        if not result['preserve_process'] or result['novelty_seconds'] != 180:
+            raise ValueError('collection_minutes requires preserve_process and novelty_seconds=180')
     if type(result['throttle']) is not int or not 0<=result['throttle']<=60000:raise ValueError('throttle must be a nonnegative integer')
     interval=result['sample_interval']
     if type(interval) not in (int,float) or not math.isfinite(interval) or interval < 0.5:raise ValueError('sample_interval must be finite and >= 0.5 seconds')
@@ -134,6 +142,7 @@ def make_commands(root,state,results,settings):
         run[at:at] = ['--source-run-id', results.name, '--source-runner-bundle', 'com.fastbot.local.runner.xctrunner']
     env={'BUNDLEID':settings['bundle_id'],'duration':str(settings['minutes']),'throttle':str(settings['throttle']), 'FASTBOT_RUN_ID':results.name}
     env.update(FASTBOT_READ_ONLY='1' if settings.get('read_only',True) else '0', FASTBOT_ALLOWED_LABELS=json.dumps(settings.get('allowed_labels',[]),ensure_ascii=False), FASTBOT_BLOCKED_MODULES=json.dumps(settings.get('blocked_modules',[]),ensure_ascii=False), FASTBOT_NOVELTY_SECONDS=str(settings.get('novelty_seconds',180)))
+    env['FASTBOT_PRESERVE_PROCESS']='1' if settings.get('preserve_process') else '0'
     env["FASTBOT_BUSINESS_PROFILE"]=json.dumps(settings["business_profile"],ensure_ascii=False) if "business_profile" in settings else ""
     return build,run,env
 
@@ -141,12 +150,15 @@ def make_performance_command(root, results, settings):
     return [sys.executable, str(root/'tools/performance/collect.py'), '--pmd', settings['pmd'],
             '--udid', settings['device'], '--process', settings['process'],
             '--interval', str(settings.get('sample_interval', 5)),
-            '--seconds', str(settings['minutes'] * 60 + 180),
+            '--seconds', str(settings.get('collection_minutes', settings['minutes']) * 60 + 180),
             '--out', str(results/'performance'),
             '--ready-file', str(results/'performance/ready.json')]
 
 
 def prepare_memory_target(settings, results, lock_fds=()):
+    if settings.get('preserve_process'):
+        from preserve_process import attach
+        return attach(settings,results,lock_fds)
     # Make the target available for DVT warmup before the measured XCTest launch.
     with (results/'performance-prelaunch.log').open('w') as log:
         subprocess.run(['xcrun', 'devicectl', 'device', 'process', 'launch',
@@ -184,7 +196,7 @@ def run_measurement(root, results, settings, run, env, cwd):
     now = lambda: datetime.datetime.now(datetime.timezone.utc).isoformat()
     summary = {'startedAt': now(), 'platform': 'ios', 'run_id': results.name, 'device': settings['device'],
                'bundleId': settings['bundle_id'], 'process': settings['process'],
-               'engine': settings.get('engine','source'), 'treeSource': 'xctest-accessibility' if settings.get('engine','source') == 'source' else 'legacy-visual',
+               'preserveProcess':settings.get('preserve_process',False), 'engine': settings.get('engine','source'), 'treeSource': 'xctest-accessibility' if settings.get('engine','source') == 'source' else 'legacy-visual',
                'cpuRequired':settings.get('cpu_required',True),'sampleIntervalSeconds': settings['sample_interval'],
                'memoryGrowthThresholds': ({'slopeMiBPerMin':settings['memory_growth_rate'], 'peakOverBaselineRatio':settings['memory_growth_ratio']} if settings.get('memory_growth_rate') is not None else None),
                'monitorReport': str(results/'monitor/report.json'), 'results': str(results)}
@@ -214,14 +226,27 @@ def run_measurement(root, results, settings, run, env, cwd):
             perf = subprocess.Popen(make_performance_command(root, results, settings),
                                     stdout=perf_log, stderr=subprocess.STDOUT, start_new_session=True,env=env,pass_fds=inherited_device_fds(env))
             summary['memoryReady'] = wait_for_performance_ready(perf, results/'performance/ready.json')
+            collection_deadline=time.monotonic()+settings.get('collection_minutes',settings['minutes'])*60
             monitor = subprocess.Popen(run, cwd=cwd, env=env, start_new_session=True, pass_fds=inherited_device_fds(env))
             code = monitor.wait()
             summary['workloadEndedAt']=now()
+            if 'collection_minutes' in settings and code != 130:
+                from endurance import wait_for_collection
+                summary['collectionRequestedSeconds']=settings['collection_minutes']*60
+                summary['observationStartedAt']=now()
+                summary['collection']={'status':'running','phase':'observation_only'}
+                summary['collection']=wait_for_collection(perf,results,collection_deadline,
+                    summary['memoryReady']['pid'],max_gap=max(30,settings['sample_interval']*3))
+                if summary['collection']['status']!='duration_reached' and code==0:code=6
+
     except KeyboardInterrupt:
         code = 130
         summary['reason'] = 'interrupted'
+        if summary.get('collection',{}).get('status')=='running':summary['collection']['status']='interrupted'
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         summary['error'] = str(exc)
+        if code==0:code=1
+        if summary.get('collection',{}).get('status')=='running':summary['collection'].update(status='failed',error=str(exc))
     finally:
         # Every launched collector is owned by this run and cleaned up before reporting.
         stop_child(monitor, timeout=30)

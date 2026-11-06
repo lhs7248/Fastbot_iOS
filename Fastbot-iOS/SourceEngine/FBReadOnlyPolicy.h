@@ -8,6 +8,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)initWithEnvironment:(NSDictionary<NSString *,NSString *> *)environment;
 - (NSDictionary *)projectSnapshot:(NSDictionary *)snapshot;
 - (BOOL)allowsAction:(NSDictionary *)action target:(NSDictionary *)target inSnapshot:(NSDictionary *)snapshot;
+- (BOOL)allowsEdgeBackForTarget:(NSDictionary *)target inSnapshot:(NSDictionary *)snapshot;
 // Call with monotonic time. State deliberately survives exploration passes and app relaunches.
 - (BOOL)knownContextExpired:(NSDictionary *)page atTime:(NSTimeInterval)time;
 @end

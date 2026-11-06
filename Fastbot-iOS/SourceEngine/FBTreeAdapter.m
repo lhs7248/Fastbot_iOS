@@ -67,7 +67,7 @@ static BOOL headerBack(NSDictionary *node, NSArray *siblings, NSArray *screen) {
         !numbers(node[@"frame"]) || !numbers(screen)) return NO;
     NSArray *f = node[@"frame"];
     double x=[f[0] doubleValue], y=[f[1] doubleValue], w=[f[2] doubleValue], h=[f[3] doubleValue];
-    if (x < 0 || x > 24 || y < 20 || y > 100 || w < 28 || w > 60 || h < 28 || h > 60) return NO;
+    if (x < 0 || x > 24 || y < 20 || y > 100 || w < 16 || w > 60 || h < 28 || h > 60) return NO;
     for (NSDictionary *sibling in siblings) {
         if (![str(sibling[@"kind"]) isEqual:@"staticText"] || !str(sibling[@"label"]).length ||
             !numbers(sibling[@"frame"])) continue;
@@ -154,6 +154,12 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
     NSArray *bounds = @[ @(l), @(t), @(r), @(b) ];
     [structure
         appendFormat:@"(%lu:%@|%lu:%@", (unsigned long)kind.length, kind, (unsigned long)ident.length, ident];
+    // Distinguish native business pages with identical RN wrapper structure.
+    // Only a visible centered header contributes; list contents do not rename pages.
+    if (screen && [kind isEqual:@"staticText"] && label.length && valid &&
+        t>=20 && t<100 && b-t<=60 && fabs((l+r)/2-([screen[0] doubleValue]+[screen[2] doubleValue])/2)<24) {
+        [structure appendFormat:@"|header:%lu:%@",(unsigned long)label.length,label];
+    }
     [xml appendFormat:
              @"<node index=\"%@\" text=\"%@\" resource-id=\"%@\" class=\"%@\" package=\"%@\" "
              @"content-desc=\"%@\" enabled=\"%@\" clickable=\"%@\" scrollable=\"%@\" "

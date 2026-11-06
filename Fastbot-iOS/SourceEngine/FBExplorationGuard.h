@@ -8,6 +8,10 @@ NS_ASSUME_NONNULL_BEGIN
 // Rejected selections that neither spend a fresh retry nor eliminate an action.
 @property(nonatomic,readonly) NSUInteger stalledRejectionCount;
 - (nullable NSDictionary *)observeSnapshot:(NSDictionary *)normalized;
+// Use the same projected candidates as the model; unrelated raw nodes are not progress.
+- (nullable NSDictionary *)observePage:(NSDictionary *)page inputVisible:(BOOL)inputVisible;
+// Defer effective routes while unattempted allowed actions remain; never reopen blocks.
+- (NSArray<NSDictionary *> *)selectionExclusionsForCandidates:(NSArray<NSDictionary *> *)candidates;
 - (void)recordAction:(NSDictionary *)action executed:(BOOL)executed reason:(NSString *)reason;
 - (NSArray<NSDictionary *> *)exclusionsForCandidates:(NSArray<NSDictionary *> *)candidates;
 - (BOOL)hasAvailableActionForCandidates:(NSArray *)candidates canGoBack:(BOOL)canGoBack;

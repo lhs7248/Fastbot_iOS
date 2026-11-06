@@ -220,7 +220,11 @@ def generate_report(results_dir):
         writer=csv.writer(stream);writer.writerow(['timestamp','elapsedSeconds','pid','segmentId','status','percentOfCore'])
         for row in rows:writer.writerow([row.get('timestamp'),row.get('elapsedSeconds'),row.get('pid'),row.get('segmentId'),row.get('cpu',{}).get('status','missing'),row.get('cpu',{}).get('percentOfCore')])
     page=render_report(run,monitor,collector,summary,issues,rows,root)
-    (root/'report.html').write_text(page,encoding='utf-8')
+    (root/'performance-detail.html').write_text(page,encoding='utf-8')
+    from standard_report import render
+    render(root, 'ios', run, summary, rows)
+    standard=(root/'report.html').read_text(encoding='utf-8')
+    (root/'standard-report.html').write_text(standard,encoding='utf-8')
     return {'summary':summary,'issues':issues,'reportPath':str(root/'report.html')}
 
 

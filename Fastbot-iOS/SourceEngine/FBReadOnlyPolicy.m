@@ -1,5 +1,6 @@
 #import "FBReadOnlyPolicy.h"
 #import "FBTreeAdapter.h"
+#import <math.h>
 static NSString *FBText(id value) { return [value isKindOfClass:NSString.class] ? value : @""; }
 @interface FBReadOnlyPolicy ()
 @property(nonatomic) BOOL readOnly;
@@ -10,6 +11,7 @@ static NSString *FBText(id value) { return [value isKindOfClass:NSString.class] 
 @property(nonatomic) NSMutableSet *seenContexts;
 @property(nonatomic) NSTimeInterval lastNovelty;
 @property(nonatomic) BOOL started;
+@property(nonatomic) BOOL inventoryFilterReviewed;
 @end
 @implementation FBReadOnlyPolicy
 - (instancetype)initWithEnvironment:(NSDictionary<NSString *,NSString *> *)env {
@@ -33,6 +35,7 @@ static NSString *FBText(id value) { return [value isKindOfClass:NSString.class] 
     }
     _allowed=[NSSet setWithArray:lists[0]];
     _blocked=lists[1];
+    _inventoryFilterReviewed=[env[@"BUNDLEID"] isEqual:@"org.reactjs.native.example.xlb.test"] && [_allowed containsObject:@"库存查询"] && [_allowed containsObject:@"筛选"];
     for (NSString *label in _allowed) if ([label isKindOfClass:NSString.class] && [self mutationDangerous:@{@"label":label}]) _valid=NO;
     if (!_readOnly && _blocked.count) _valid=NO;
     for (NSString *key in @[@"duration",@"throttle"]) {
@@ -101,8 +104,96 @@ static NSString *FBText(id value) { return [value isKindOfClass:NSString.class] 
     for (NSDictionary *child in node[@"children"]) if ([self hasBlockingOverlay:child]) return YES;
     return NO;
 }
+// Only the captured inventory-query filter form is reviewed here. Generic
+// confirmation buttons remain forbidden. All actions still pass fresh native lookup.
+- (void)filterNodes:(NSDictionary *)node into:(NSMutableDictionary *)labels {
+    NSString *label=FBText(node[@"label"]);
+    if(label.length){if(!labels[label])labels[label]=[NSMutableArray array];[labels[label] addObject:node];}
+    for(NSDictionary *child in node[@"children"]) [self filterNodes:child into:labels];
+}
+- (BOOL)filterNode:(NSDictionary *)node inside:(NSArray *)frame {
+    NSArray *a=node[@"frame"];
+    if(![a isKindOfClass:NSArray.class]||a.count!=4||![frame isKindOfClass:NSArray.class]||frame.count!=4||![node[@"enabled"] boolValue])return NO;
+    for(id v in a)if(![v isKindOfClass:NSNumber.class]||!isfinite([v doubleValue]))return NO;
+    return [a[2] doubleValue]>0 && [a[3] doubleValue]>0 && [a[0] doubleValue]>=[frame[0] doubleValue] && [a[1] doubleValue]>=[frame[1] doubleValue] && [a[0] doubleValue]+[a[2] doubleValue]<=[frame[0] doubleValue]+[frame[2] doubleValue]+0.5 && [a[1] doubleValue]+[a[3] doubleValue]<=[frame[1] doubleValue]+[frame[3] doubleValue]+0.5;
+}
+- (void)findInventoryFilter:(NSDictionary *)node viewport:(NSArray *)viewport scopes:(NSMutableArray *)scopes {
+    NSUInteger before=scopes.count;
+    for(NSDictionary *child in node[@"children"]) [self findInventoryFilter:child viewport:viewport scopes:scopes];
+    if(scopes.count!=before)return; // Keep only deepest distinct forms.
+    NSMutableDictionary *labels=[NSMutableDictionary dictionary];[self filterNodes:node into:labels];
+    for(NSString *label in @[@"重置",@"确定"]) if([labels[label] count]!=1)return;
+    NSDictionary *groups=@{@"仓库":@"仓库, 已选, ",@"库存数":@"库存数, 负库存, 零库存, 正库存",@"商品单位":@"商品单位, 基本单位, 库存单位, 采购单位, 批发单位, 配送单位",@"商品查询":@"商品查询, 过滤成分商品, 过滤多规格商品"};
+    for(NSString *group in groups){NSUInteger matches=[labels[group] count];for(NSString *label in labels)if(([group isEqual:@"仓库"]?[label hasPrefix:groups[group]]:[label isEqual:groups[group]]))matches+=[labels[label] count];if(matches!=1)return;}
+    NSArray *f=node[@"frame"];
+    if(![self filterNode:node inside:viewport]||[f[1] doubleValue]<[viewport[1] doubleValue]+[viewport[3] doubleValue]*0.1||[f[2] doubleValue]<[viewport[2] doubleValue]*0.8)return;
+    for(NSString *label in labels) for(NSDictionary *n in labels[label]){
+        if(![label isEqual:@"重置"]&&![label isEqual:@"确定"]&&[self mutationDangerous:n])return;
+    }
+    NSDictionary *apply=[labels[@"确定"] firstObject],*reset=[labels[@"重置"] firstObject];
+    if(![FBText(apply[@"kind"]) isEqual:@"button"]||![FBText(reset[@"kind"]) isEqual:@"button"]||![self filterNode:apply inside:f]||![self filterNode:reset inside:f])return;
+    if(FBText(apply[@"identifier"]).length || [apply[@"children"] count])return;
+    [scopes addObject:node];
+}
+- (NSDictionary *)filterProjection:(NSDictionary *)raw projected:(NSDictionary *)projected scope:(NSDictionary *)scope inside:(BOOL)inside {
+    inside=inside||raw==scope;
+    NSMutableDictionary *result=[projected mutableCopy];
+    if(!inside){result[@"readOnlyClick"]=@NO;result[@"readOnlyScroll"]=@NO;}
+    if(inside && [FBText(raw[@"label"]) isEqual:@"确定"] && [FBText(raw[@"kind"]) isEqual:@"button"] && [raw[@"enabled"] boolValue])result[@"readOnlyClick"]=@YES;
+    NSMutableArray *children=[NSMutableArray array];
+    NSArray *rawChildren=raw[@"children"] ?: @[],*projectedChildren=projected[@"children"] ?: @[];
+    for(NSUInteger i=0;i<rawChildren.count;i++)[children addObject:[self filterProjection:rawChildren[i] projected:projectedChildren[i] scope:scope inside:inside]];
+    result[@"children"]=children;return result;
+}
+- (NSDictionary *)navigationProjection:(NSDictionary *)raw projected:(NSDictionary *)projected siblings:(NSArray *)siblings viewport:(NSArray *)viewport {
+    NSMutableDictionary *result=[projected mutableCopy];
+    NSArray *f=raw[@"frame"];
+    BOOL geometry=[f isKindOfClass:NSArray.class]&&f.count==4&&[viewport isKindOfClass:NSArray.class]&&viewport.count==4;
+    BOOL title=geometry && [FBText(raw[@"kind"]) isEqual:@"staticText"] && ([self.allowed containsObject:FBText(raw[@"label"])] || (self.inventoryFilterReviewed && [FBText(raw[@"label"]) isEqual:@"全部应用"])) && fabs([f[0] doubleValue]+[f[2] doubleValue]/2-([viewport[0] doubleValue]+[viewport[2] doubleValue]/2))<24 && [f[1] doubleValue]>=20 && [f[1] doubleValue]<100;
+    if(title)result[@"readOnlyClick"]=@NO;
+    if(geometry && self.inventoryFilterReviewed && [FBText(raw[@"kind"]) isEqual:@"other"] && !FBText(raw[@"label"]).length && !FBText(raw[@"identifier"]).length && [raw[@"enabled"] boolValue] && ![self dangerousSubtree:raw] && [f[0] doubleValue]>=0 && [f[0] doubleValue]<=24 && [f[1] doubleValue]>=20 && [f[1] doubleValue]<=100 && [f[2] doubleValue]>=16 && [f[2] doubleValue]<=60 && [f[3] doubleValue]>=28 && [f[3] doubleValue]<=60){
+        NSUInteger titles=0,arrows=0;
+        for(NSDictionary *n in siblings){NSArray *a=n[@"frame"];if(![a isKindOfClass:NSArray.class]||a.count!=4)continue;
+            if([FBText(n[@"kind"]) isEqual:@"staticText"] && ([self.allowed containsObject:FBText(n[@"label"])] || (self.inventoryFilterReviewed && [FBText(n[@"label"]) isEqual:@"全部应用"])) && fabs([a[0] doubleValue]+[a[2] doubleValue]/2-([viewport[0] doubleValue]+[viewport[2] doubleValue]/2))<24 && fabs([a[1] doubleValue]+[a[3] doubleValue]/2-[f[1] doubleValue]-[f[3] doubleValue]/2)<20)titles++;
+            if([FBText(n[@"kind"]) isEqual:@"other"]&&!FBText(n[@"label"]).length&&[a[0] doubleValue]>=0&&[a[0] doubleValue]<=24&&[a[1] doubleValue]>=20&&[a[1] doubleValue]<=100&&[a[2] doubleValue]>=16&&[a[2] doubleValue]<=60&&[a[3] doubleValue]>=28&&[a[3] doubleValue]<=60)arrows++;
+        }
+        if(titles==1 && arrows==1)result[@"readOnlyClick"]=@YES;
+    }
+    NSMutableArray *children=[NSMutableArray array];NSArray *a=raw[@"children"] ?: @[],*b=projected[@"children"] ?: @[];
+    for(NSUInteger i=0;i<a.count;i++)[children addObject:[self navigationProjection:a[i] projected:b[i] siblings:a viewport:viewport]];
+    result[@"children"]=children;return result;
+}
+- (BOOL)allowsEdgeBackForTarget:(NSDictionary *)target inSnapshot:(NSDictionary *)snapshot {
+    if(!self.inventoryFilterReviewed || [snapshot[@"inputVisible"] boolValue] || [self hasBlockingOverlay:snapshot] || ![target[@"recognition"] isEqual:@"inferred_header_back"])return NO;
+    NSMutableArray *scopes=[NSMutableArray array];[self findInventoryFilter:snapshot viewport:snapshot[@"frame"] scopes:scopes];if(scopes.count)return NO;
+    return [self allowsAction:@{@"act":@"CLICK",@"pos":target[@"bounds"]} target:target inSnapshot:snapshot];
+}
+// A reviewed catalogue scroll is a navigation gesture, not a click on its
+// descendants. Mutation buttons remain excluded by the ordinary projection.
+- (NSDictionary *)catalogueScroll:(NSDictionary *)raw projected:(NSDictionary *)projected viewport:(NSArray *)v unsafe:(BOOL)unsafe {
+    NSMutableDictionary *out=[projected mutableCopy];
+    BOOL blocked=unsafe || [self dangerous:raw];
+    NSArray*f=raw[@"frame"];
+    if (!blocked && [raw[@"kind"] isEqual:@"scrollView"] && f.count==4 && v.count==4 &&
+        [f[2] doubleValue]>=[v[2] doubleValue]*0.9 && [f[3] doubleValue]>[v[3] doubleValue]*0.5)
+        out[@"readOnlyScroll"]=@YES;
+    NSMutableArray*children=[NSMutableArray array];NSArray*a=raw[@"children"] ?: @[],*b=projected[@"children"] ?: @[];
+    for(NSUInteger i=0;i<a.count;i++)[children addObject:[self catalogueScroll:a[i] projected:b[i] viewport:v unsafe:blocked]];
+    out[@"children"]=children;return out;
+}
 - (NSDictionary *)projectSnapshot:(NSDictionary *)snapshot {
-    return self.readOnly ? [self project:snapshot unsafeAncestor:[self hasBlockingOverlay:snapshot]] : snapshot;
+    if(!self.readOnly)return snapshot;
+    NSDictionary *projected=[self project:snapshot unsafeAncestor:[self hasBlockingOverlay:snapshot]];
+    if(!self.valid||[self hasBlockingOverlay:snapshot])return projected;
+    projected=[self navigationProjection:snapshot projected:projected siblings:@[] viewport:snapshot[@"frame"]];
+    if(!self.inventoryFilterReviewed)return projected;
+    NSMutableDictionary *labels=[NSMutableDictionary dictionary];[self filterNodes:snapshot into:labels];
+    if([labels[@"全部应用"] count] && [labels[@"商品档案"] count] && [labels[@"供应商管理"] count] && ![snapshot[@"inputVisible"] boolValue])
+        projected=[self catalogueScroll:snapshot projected:projected viewport:snapshot[@"frame"] unsafe:NO];
+    if(![labels[@"库存查询"] count])return projected;
+    NSMutableArray *scopes=[NSMutableArray array];[self findInventoryFilter:snapshot viewport:snapshot[@"frame"] scopes:scopes];
+    if(scopes.count!=1)return projected;
+    return [self filterProjection:snapshot projected:projected scope:scopes[0] inside:NO];
 }
 - (BOOL)allowsAction:(NSDictionary *)action target:(NSDictionary *)target inSnapshot:(NSDictionary *)snapshot {
     if (!self.readOnly) return YES;

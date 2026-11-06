@@ -86,7 +86,7 @@ static NSString *operationKey(NSDictionary *a) {
 @property(nonatomic, readwrite) NSUInteger noEffectCount, progressCount, blockedCount, stalledRejectionCount;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSMutableDictionary *> *blocked;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *noEffects, *transitions;
-@property(nonatomic, strong) NSMutableSet<NSString *> *permanentBlocks;
+@property(nonatomic, strong) NSMutableSet<NSString *> *permanentBlocks, *effectiveRoutes;
 @property(nonatomic, strong) NSMutableSet<NSString *> *seenFingerprints;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *transientRejections;
 @property(nonatomic) NSUInteger discoveriesSincePass;
@@ -103,6 +103,7 @@ static NSString *operationKey(NSDictionary *a) {
         _noEffects = [NSMutableDictionary dictionary];
         _transitions = [NSMutableDictionary dictionary];
         _permanentBlocks = [NSMutableSet set];
+        _effectiveRoutes = [NSMutableSet set];
         _seenFingerprints = [NSMutableSet set];
         _transientRejections = [NSMutableDictionary dictionary];
     }
@@ -142,6 +143,7 @@ static NSString *operationKey(NSDictionary *a) {
     if (changed) {
         [self.noEffects removeObjectForKey:pair];
         self.progressCount++;
+        [self.effectiveRoutes addObject:pair];
         NSString *transition = [pair stringByAppendingFormat:@"|%@", self.fingerprint];
         NSUInteger count = [self.transitions[transition] unsignedIntegerValue] + 1;
         self.transitions[transition] = @(count);
@@ -163,6 +165,32 @@ static NSString *operationKey(NSDictionary *a) {
         @"beforeFingerprint" : before,
         @"afterFingerprint" : self.fingerprint
     };
+}
+- (NSDictionary *)observePage:(NSDictionary *)page inputVisible:(BOOL)inputVisible {
+    NSMutableArray *nodes=[NSMutableArray array];
+    for (NSDictionary *c in page[@"candidates"]) {
+        NSArray *b=c[@"bounds"];
+        if (![b isKindOfClass:NSArray.class] || b.count!=4) continue;
+        BOOL click=[c[@"clickable"] boolValue];
+        [nodes addObject:@{@"kind":click?@"button":@"scrollView",
+            @"identifier":s(c[@"identifier"]), @"label":click?s(c[@"label"]):@"",
+            @"frame":@[b[0],b[1],@([b[2] doubleValue]-[b[0] doubleValue]),@([b[3] doubleValue]-[b[1] doubleValue])]}];
+    }
+    return [self observeSnapshot:@{@"kind":@"model_context",@"identifier":s(page[@"pageKey"]),
+        @"inputVisible":@(inputVisible),@"children":nodes}];
+}
+- (NSArray *)selectionExclusionsForCandidates:(NSArray *)candidates {
+    NSMutableArray *out=[[self exclusionsForCandidates:candidates] mutableCopy];
+    NSArray *ops=[self availableOperations:candidates];
+    BOOL untried=NO;
+    for (NSDictionary *a in ops) {
+        NSString *pair=[self keyFor:a fingerprint:self.fingerprint];
+        if (!self.blocked[self.fingerprint][operationKey(a)] &&
+            ![self.effectiveRoutes containsObject:pair] && !self.noEffects[pair] && !self.transientRejections[pair]) untried=YES;
+    }
+    if (untried) for (NSDictionary *a in ops)
+        if ([self.effectiveRoutes containsObject:[self keyFor:a fingerprint:self.fingerprint]] && ![out containsObject:a]) [out addObject:a];
+    return out;
 }
 - (NSString *)exhaustionContextForCandidates:(NSArray *)candidates canGoBack:(BOOL)canGoBack {
     NSMutableSet *keys=[NSMutableSet set];
@@ -205,7 +233,7 @@ static NSString *operationKey(NSDictionary *a) {
         // candidate. Only repeated blocked/unsupported selections are a stall.
         if (self.blocked[self.fingerprint][operationKey(a)]) return;
         self.stalledRejectionCount = 0;
-        if ([reason isEqual:@"target_stale_or_not_hittable"]) {
+        if ([@[@"target_stale_or_not_hittable",@"no_hittable_target",@"query_timeout",@"group_timeout",@"snapshot_failed",@"lookup_incomplete",@"no_live_match"] containsObject:reason]) {
             NSUInteger failures = [self.transientRejections[pair] unsignedIntegerValue] + 1;
             self.transientRejections[pair] = @(failures);
             if (failures < 2) return;

@@ -140,6 +140,26 @@ static XCUIElement *FBFreshSingleTarget(XCUIApplication *app, NSDictionary *targ
     diagnostic[@"matches"]=@0;
     diagnostic[@"inspected"]=@0;
     if (CACurrentMediaTime() >= groupDeadline) { diagnostic[@"reason"]=@"group_timeout"; return nil; }
+    // Empty-label header arrows otherwise require a global scan over hundreds
+    // of RN containers. Resolve only this reviewed, snapshot-unique arrow by
+    // its exact current native path, then validate the live identity/frame.
+    if([target[@"recognition"] isEqual:@"inferred_header_back"] && [target[@"liveMatchCount"] unsignedIntegerValue]==1){
+        NSArray *path=target[@"nativePath"];
+        if(![path isKindOfClass:NSArray.class]||!path.count||path.count>60){diagnostic[@"reason"]=@"invalid_native_path";return nil;}
+        XCUIElement *cursor=app;
+        for(id index in path){
+            if(![index isKindOfClass:NSNumber.class]||[index doubleValue]!=[index integerValue]||[index integerValue]<0||[index unsignedIntegerValue]>4095){diagnostic[@"reason"]=@"invalid_native_path";return nil;}
+            cursor=[[cursor childrenMatchingType:XCUIElementTypeAny] elementBoundByIndex:[index unsignedIntegerValue]];
+        }
+        id<XCUIElementSnapshot> live=[cursor snapshotWithError:nil];
+        if(CACurrentMediaTime()>=groupDeadline){diagnostic[@"reason"]=@"group_timeout";return nil;}
+        CGRect frame=live.frame;
+        BOOL identity=live && live.enabled && live.elementType==[target[@"type"] unsignedIntegerValue] && [(live.identifier ?: @"") isEqual:(target[@"identifier"] ?: @"")] && [(live.label ?: @"") isEqual:(target[@"label"] ?: @"")] && [FBTreeAdapter target:target matchesLiveBounds:@[@(frame.origin.x),@(frame.origin.y),@(CGRectGetMaxX(frame)),@(CGRectGetMaxY(frame))]];
+        BOOL hittable=identity && cursor.hittable;
+        if(CACurrentMediaTime()>=groupDeadline){diagnostic[@"reason"]=@"group_timeout";return nil;}
+        diagnostic[@"complete"]=@YES;diagnostic[@"matches"]=identity?@1:@0;diagnostic[@"inspected"]=@1;diagnostic[@"method"]=@"reviewed_native_path";diagnostic[@"reason"]=hittable?@"matched":@"target_stale_or_not_hittable";
+        return hittable?cursor:nil;
+    }
     XCUIElementQuery *query = [app descendantsMatchingType:[target[@"type"] unsignedIntegerValue]];
     NSString *identifier = target[@"identifier"], *label = target[@"label"];
     query = [query matchingPredicate:[FBTreeAdapter livePredicateForTarget:target]];
@@ -274,6 +294,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
     FBExplorationGuard *guard = [FBExplorationGuard new];
     NSUInteger steps = 0, rejected = 0, failures = 0, recoveries = 0;
     BOOL success = NO, selectionExhausted = NO;
+    BOOL preserveProcess=[env[@"FASTBOT_PRESERVE_PROCESS"] isEqualToString:@"1"];
     NSString *stopReason = @"time_budget";
     NSString *selectionExhaustedContext = nil;
     NSString *lastXML = nil;
@@ -293,7 +314,9 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     [pair substringFromIndex:separator.location + 1];
         }
         app.launchEnvironment = launch;
-        [app launch];
+        if(preserveProcess){
+            if(app.state != XCUIApplicationStateRunningForeground) @throw [NSException exceptionWithName:@"PreserveProcess" reason:@"Existing app must be foreground; no launch permitted" userInfo:nil];
+        } else [app launch];
         NSLog(@"SOURCE_ENGINE engine=android-reuseq-source tree=xctest-accessibility seed=42 artifact=%@",
               directory);
         FBAudit(audit,@{@"kind":@"safety_profile",@"readOnly":@(policy.readOnly),@"automaticAlerts":@(!policy.readOnly),
@@ -323,6 +346,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     continue;
                 if (!policy.readOnly && app.alerts.firstMatch.exists && FBAllowAlert(app.alerts.firstMatch))
                     continue;
+                if(preserveProcess && app.state != XCUIApplicationStateRunningForeground){stopReason=@"preserved_process_unavailable";runError=FBError(@"Existing process lost foreground; no restart permitted");break;}
                 if (app.state != XCUIApplicationStateRunningForeground) {
                     [business invalidatePending];finalSnapshotAvailable=NO;
                     if(!FBCheckDispatch(business,CACurrentMediaTime(),&stopReason,&runError,audit))break;
@@ -352,9 +376,9 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                 } else finalSnapshotAvailable=NO;
                 NSDictionary *page =
                     normalized ? [FBTreeAdapter pageFromSnapshot:[policy projectSnapshot:normalized] bundleID:bundle] : nil;
-                if (normalized && remaining > 0) {
+                if (page && remaining > 0 && !snapshotError) {
                     failures = 0;
-                    NSDictionary *effect = [guard observeSnapshot:normalized];
+                    NSDictionary *effect = [guard observePage:page inputVisible:inputVisible];
                     if (effect)
                         FBAudit(audit, effect);
                 }
@@ -365,6 +389,19 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                         @"fingerprint":guard.fingerprint, @"nodeCount":page[@"nodeCount"] ?: @0,
                         @"timestamp":[[NSISO8601DateFormatter new] stringFromDate:NSDate.date],
                         @"snapshot":normalized};
+                    NSString *observedKey=page[@"pageKey"];
+                    NSString *evidenceStem=[@"observed-" stringByAppendingString:observedKey];
+                    BOOL firstObservation=![diagnosticPages containsObject:evidenceStem];
+                    if(firstObservation && diagnosticPages.count<128){
+                        NSError *writeError=nil;
+                        NSData *treeData=[NSJSONSerialization dataWithJSONObject:checkpoint options:0 error:&writeError];
+                        NSString *treePath=[directory stringByAppendingPathComponent:[evidenceStem stringByAppendingString:@".json"]];
+                        NSString *imagePath=[directory stringByAppendingPathComponent:[evidenceStem stringByAppendingString:@".png"]];
+                        NSData *imageData=app.screenshot.PNGRepresentation;
+                        if(!treeData || !imageData || ![treeData writeToFile:treePath options:NSDataWritingAtomic error:&writeError] || ![imageData writeToFile:imagePath options:NSDataWritingAtomic error:&writeError]){stopReason=@"evidence_write_failed";runError=writeError ?: FBError(@"Cannot preserve page evidence");break;}
+                        [diagnosticPages addObject:evidenceStem];
+                    }
+                    FBAudit(audit,@{@"kind":@"page_observation",@"pageKey":observedKey,@"timestamp":checkpoint[@"timestamp"],@"monotonicSeconds":@(CACurrentMediaTime()),@"evidenceStem":evidenceStem,@"evidenceAvailable":@([diagnosticPages containsObject:evidenceStem]),@"classification":business.configured?@"reviewed_business_profile":@"unclassified_context"});
                     NSError *checkpointError = nil;
                     NSData *checkpointData = [NSJSONSerialization dataWithJSONObject:checkpoint options:0 error:&checkpointError];
                     if (!checkpointData || ![checkpointData writeToFile:
@@ -384,7 +421,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                 }
                 NSDictionary *reviewedBack=nil;
                 if (policy.readOnly) for (NSDictionary *candidate in candidates) {
-                    if ([@[@"返回",@"Back",@"后退",@"关闭",@"Close",@"取消",@"Cancel"] containsObject:candidate[@"label"]] && [candidate[@"clickable"] boolValue]) {
+                    if (([@[@"返回",@"Back",@"后退",@"关闭",@"Close",@"取消",@"Cancel"] containsObject:candidate[@"label"]] || [candidate[@"recognition"] isEqual:@"inferred_header_back"]) && [candidate[@"clickable"] boolValue]) {
                         if (reviewedBack) { reviewedBack=nil; break; }
                         reviewedBack=candidate;
                     }
@@ -412,6 +449,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                             @"reopenedActions":@(reopened), @"fingerprint":guard.fingerprint});
                         continue;
                     }
+                    if(preserveProcess){stopReason=@"no_progress_exhausted";runError=FBError(@"Existing process exhausted; automatic restart disabled");break;}
                     if (recoveries >= 2) {
                         stopReason = @"no_progress_exhausted";
                         FBAudit(audit, @{
@@ -479,7 +517,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                 // Leave time for the outcome snapshot before the run deadline.
                 if(CACurrentMediaTime()>=deadline-2){[NSThread sleepForTimeInterval:0.1];continue;}
                 NSError *decisionError = nil;
-                NSMutableArray *exclusions=[[guard exclusionsForCandidates:candidates] mutableCopy];
+                NSMutableArray *exclusions=[[guard selectionExclusionsForCandidates:candidates] mutableCopy];
                 if (policy.readOnly && !reviewedBack) [exclusions addObject:@{@"act":@"BACK"}];
                 NSDictionary *action = [engine nextActionForXML:lastXML
                                                         pageKey:page[@"pageKey"]
@@ -512,6 +550,8 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     navigationMethod = FBBackButton(app) ? @"native_button" : page[@"escapeGesture"];
                     executed = FBBack(app, page[@"escapeGesture"]);
                     reason = @"no_native_back_target";
+                } else if(preserveProcess && ([@[@"ACTIVATE",@"START",@"RESTART"] containsObject:act])){
+                    stopReason=@"restart_action_blocked";runError=FBError(@"Model lifecycle action disabled in preserved-process mode");break;
                 } else if ([act isEqualToString:@"ACTIVATE"] || [act isEqualToString:@"START"]) {
                     [app activate];
                     executed = YES;
@@ -526,6 +566,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                         effectiveAction=@{@"act":@"CLICK",@"pos":reviewedBack[@"bounds"]};
                         navigationMethod=@"reviewed_native_button";
                     }
+                    BOOL reviewedEdgeBack=NO;
                     NSDictionary *target = [FBTreeAdapter targetForAction:effectiveAction candidates:candidates];
                     if (policy.readOnly && target) {
                         NSError *freshError=nil;
@@ -533,12 +574,14 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                         NSUInteger freshRemaining=5000;
                         BOOL freshInput=NO;
                         CGRect f=fresh.frame;
-                        NSDictionary *freshRaw=FBNormalize(fresh,0,&freshRemaining,@[],&freshInput,@[@(f.origin.x),@(f.origin.y),@(f.size.width),@(f.size.height)]);
+                        NSMutableDictionary *freshRaw=[FBNormalize(fresh,0,&freshRemaining,@[],&freshInput,@[@(f.origin.x),@(f.origin.y),@(f.size.width),@(f.size.height)]) mutableCopy];
+                        if(freshRaw)freshRaw[@"inputVisible"]=@(freshInput);
                         // Validate every alternative before a live query can resolve it. Never fall back on a failed raw snapshot.
                         NSArray *alternatives=target[@"alternatives"] ?: @[target];
                         BOOL allowed=freshRaw!=nil && freshRemaining>0 && !freshError;
                         for (NSDictionary *candidate in alternatives)
                             if (![policy allowsAction:effectiveAction target:candidate inSnapshot:freshRaw]) allowed=NO;
+                        // BACK uses the validated native return control. Edge gestures are not a substitute for a working button.
                         if (!allowed) { target=nil; targetDiagnostic[@"reason"]=@"readonly_fresh_snapshot_rejected"; }
                     }
                     if(!FBCheckDispatch(business,CACurrentMediaTime(),&stopReason,&runError,audit))break;
@@ -557,12 +600,18 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     if (element) {
                         businessClickAllowed=policy.readOnly && [act isEqual:@"CLICK"] && [effectiveAction[@"act"] isEqual:@"CLICK"];
                         if ([effectiveAction[@"act"] isEqualToString:@"CLICK"]) {
-                            [element tap];
+                            if(reviewedEdgeBack){
+                                if(app.state!=XCUIApplicationStateRunningForeground || CGRectIsEmpty(app.frame)){reason=@"edge_back_unavailable";}
+                                else {
+                                    XCUICoordinate *edge=[app coordinateWithNormalizedOffset:CGVectorMake(0.01,0.5)];
+                                    [edge pressForDuration:0.1 thenDragToCoordinate:[app coordinateWithNormalizedOffset:CGVectorMake(0.65,0.5)]];
+                                    navigationMethod=@"reviewed_edge_back";executed=YES;
+                                }
+                            } else {[element tap];executed=YES;}
                             NSString *text = action[@"text"];
                             if (!policy.readOnly && [target[@"editable"] boolValue] && [text isKindOfClass:NSString.class] &&
                                 text.length && text.length <= 128)
                                 [element typeText:text];
-                            executed = YES;
                         } else if (!policy.readOnly && [act isEqualToString:@"LONG_CLICK"]) {
                             [element pressForDuration:1];
                             executed = YES;
