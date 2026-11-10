@@ -34,6 +34,9 @@ namespace fastbotx {
         // @param model filepath is "" then save to _defaultModelSavePath
         void saveReuseModel(const std::string &modelFilepath);
 
+        // Execution adapter: discard only the invalid temporal chain, retain learned model.
+        void rejectSelectedAction();
+
         // iOS: no periodic storage worker; explicit close saves synchronously.
 
         ~ModelReusableAgent() override;

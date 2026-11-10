@@ -665,6 +665,10 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                 if ([act isEqualToString:@"BACK"])
                     record[@"navigationMethod"] = navigationMethod ?: @"unavailable";
                 record[@"beforeFingerprint"] = guard.fingerprint;
+                if (![act isEqualToString:@"NOP"]) {
+                    [engine recordExecutionResult:executed];
+                    record[@"modelExecutionFeedback"] = executed ? @"executed" : @"rejected_chain_discarded";
+                }
                 [guard recordAction:action executed:executed reason:reason];
                 record[@"stalledRejectionCount"] = @(guard.stalledRejectionCount);
                 record[@"blockedActionCount"] = @(guard.blockedCount);

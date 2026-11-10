@@ -68,8 +68,19 @@ std::string PortableEngine::next(const std::string &xml,const std::string &page,
  const std::string act=value.value("act",std::string());
  if(act!="CLICK" && act!="LONG_CLICK" && act!="BACK" && act!="SCROLL_TOP_DOWN" && act!="SCROLL_BOTTOM_UP" && act!="SCROLL_LEFT_RIGHT" && act!="SCROLL_RIGHT_LEFT" && act!="NOP") { value["act"]="NOP";value["pos"]={0,0,0,0}; }
  if(value.value("name",std::string())=="no_available_action") value["reason"]="no_available_action";
+ selectionPending_=value.value("act",std::string())!="NOP";
  value["allowFuzzing"]=false;value["jAction"]="";value["extra0"]="";
  return value.dump();
+}
+void PortableEngine::recordExecutionResult(bool executed) {
+ std::lock_guard<std::mutex> lock(engineMutex);
+ if(!model_) throw std::runtime_error("engine is closed");
+ if(!selectionPending_)return;
+ selectionPending_=false;
+ if(!executed){
+  auto agent=std::dynamic_pointer_cast<fastbotx::ModelReusableAgent>(model_->getAgent(""));
+  if(agent)agent->rejectSelectedAction();
+ }
 }
 size_t PortableEngine::stateCount() const {std::lock_guard<std::mutex> lock(engineMutex);return model_?model_->stateSize():0;}
 void PortableEngine::reset() {
@@ -77,7 +88,7 @@ void PortableEngine::reset() {
  if(!model_) throw std::runtime_error("engine is closed");
  auto fresh=fastbotx::Model::create();fresh->setPackageName(bundle_);
  fresh->addAgent("",fastbotx::AlgorithmType::Reuse);
- model_=fresh;seed_=initialSeed_;
+ model_=fresh;seed_=initialSeed_;selectionPending_=false;
 }
 void PortableEngine::close() {
  std::lock_guard<std::mutex> lock(engineMutex);

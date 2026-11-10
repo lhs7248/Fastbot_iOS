@@ -7,11 +7,13 @@ namespace fastbot_ios {
 // Internal-use source engine. Calls and destruction must be serialized.
 class PortableEngine {
  std::shared_ptr<fastbotx::Model> model_;
+ bool selectionPending_ = false;
  std::string storage_, bundle_; unsigned int seed_, initialSeed_;
 public:
  PortableEngine(const std::string &storage, const std::string &bundle, unsigned int seed);
  ~PortableEngine();
  std::string next(const std::string &xml, const std::string &page, const std::string &excludedActions = "[]");
+ void recordExecutionResult(bool executed);
  size_t stateCount() const;
  void close();
  void reset();

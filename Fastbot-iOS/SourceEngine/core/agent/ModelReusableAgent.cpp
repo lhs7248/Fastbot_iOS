@@ -165,6 +165,16 @@ namespace fastbotx {
         action->setQValue(qValue);
     }
 
+    void ModelReusableAgent::rejectSelectedAction() {
+        // Selection is not execution. A rejected XCTest action must not acquire
+        // a destination or propagate reward through the n-step history.
+        _previousActions.clear();
+        _rewardCache.clear();
+        _currentAction.reset();
+        _lastAction.reset();
+        _newAction.reset();
+    }
+
 /// If the new action is generated,
     void ModelReusableAgent::updateStrategy() {
         if (nullptr == this->_newAction) // need to call resolveNewAction to update _newAction

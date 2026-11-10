@@ -37,6 +37,7 @@
     }
 }
 - (NSUInteger)stateCount { @synchronized(self) { return _engine ? _engine->stateCount() : 0; } }
+- (void)recordExecutionResult:(BOOL)executed { @synchronized(self) { if (_engine) _engine->recordExecutionResult(executed); } }
 - (void)close { @synchronized(self) { if (_engine) { _engine->close(); _engine.reset(); } } }
 - (void)dealloc { [self close]; }
 @end

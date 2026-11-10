@@ -6,6 +6,8 @@
 #include "PortableEngine.h"
 #include <iostream>
 #include <cassert>
+#include "ReuseModel_generated.h"
+#include "json.hpp"
 static NSDictionary *screen(NSString *name, double x=10) {
     return @{@"kind":@"other",@"type":@2,@"frame":@[@0,@0,@390,@844],@"children":@[
         @{@"kind":@"button",@"type":@9,@"identifier":name,@"label":name,@"frame":@[@(x),@20,@100,@40],@"enabled":@YES}]};
@@ -203,6 +205,36 @@ int main(int argc,char **argv) { @autoreleasepool {
     [denseGuard recordAction:exit executed:YES reason:@""];
     assert(denseGuard.stalledRejectionCount==0);
     std::cout << "dense page candidates=" << [densePage[@"candidates"] count] << " rejected attempts=" << attempts << " remaining exit=BACK\n";
+    engine.reset();
+    NSDictionary *feedbackPage = [FBTreeAdapter pageFromSnapshot:screen(@"Feedback") bundleID:@"test.policy"];
+    auto select = [&](fastbot_ios::PortableEngine &reuse, const char *page, const char *excluded) {
+        return nlohmann::json::parse(reuse.next([feedbackPage[@"xml"] UTF8String], page, excluded)).at("act");
+    };
+    const char *clickOnly = R"([{"act":"BACK"}])";
+    const char *none = R"([{"act":"BACK"},{"act":"CLICK","pos":[10,20,110,60]}])";
+    assert(select(engine, "A", clickOnly) == "CLICK");
+    engine.recordExecutionResult(false);
+    assert(select(engine, "B", clickOnly) == "CLICK");
     engine.close();
+    NSString *modelPath = [@(argv[1]) stringByAppendingPathComponent:@"reuse.fbm"];
+    NSData *saved = [NSData dataWithContentsOfFile:modelPath];
+    assert(saved.length && fastbotx::GetReuseModel(saved.bytes)->model()->size() == 0);
+
+    fastbot_ios::PortableEngine confirmed(argv[1], "test.feedback", 42);
+    assert(select(confirmed, "A", clickOnly) == "CLICK");
+    confirmed.recordExecutionResult(true);
+    confirmed.recordExecutionResult(false); // Duplicate feedback has no pending selection.
+    assert(select(confirmed, "A", none) == "NOP");
+    confirmed.recordExecutionResult(false); // NOP must preserve the previously executed action.
+    assert(select(confirmed, "B", clickOnly) == "CLICK");
+    confirmed.recordExecutionResult(false);
+    assert(select(confirmed, "C", clickOnly) == "CLICK");
+    confirmed.close();
+    NSData *retained = [NSData dataWithContentsOfFile:modelPath];
+    assert(retained.length);
+    auto entries = fastbotx::GetReuseModel(retained.bytes)->model();
+    assert(entries->size() == 1);
+    auto targets = entries->Get(0)->targets();
+    assert(targets->size() == 1 && targets->Get(0)->activity()->str() == "B");
     std::cout << "adapter/guard/portable-engine policy integration tests passed\n";
 }return 0;}
