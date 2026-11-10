@@ -19,7 +19,7 @@ class MonkeyModeTests(unittest.TestCase):
             )))
             settings = resolve_cli_settings(root, Namespace(
                 bundle_id='different.app', config=None, read_only=None, engine=None,
-                dry_run=True,
+                dry_run=True, live_report=False,
             ))
             self.assertTrue(settings['monkey'])
             self.assertFalse(settings['read_only'])

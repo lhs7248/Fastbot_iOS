@@ -138,7 +138,7 @@ def resolve_cli_settings(root, args):
     if not isinstance(values, dict):
         raise ValueError('configuration must be an object')
     overrides = {key: value for key, value in vars(args).items()
-                 if value is not None and key not in ('dry_run', 'config')}
+                 if value is not None and key not in ('dry_run', 'config', 'live_report')}
     if args.bundle_id is not None and args.config is None and args.read_only is not True and args.engine != 'legacy':
         # Reuse only host setup. A different app must not inherit the previous
         # app's executable, business profile or safety policy.
@@ -220,6 +220,46 @@ def wait_for_performance_ready(process, path, timeout=45):
     raise OSError('Memory collector did not become ready within %s seconds' % timeout)
 
 
+def live_report_state(results, **fields):
+    state = results/'live-run.json'
+    try:
+        old = json.loads(state.read_text()) if state.exists() else {}
+        temporary = state.with_suffix('.tmp')
+        temporary.write_text(json.dumps({**old, **fields}))
+        temporary.replace(state)
+    except (OSError, ValueError):
+        # Live presentation must never affect the workload's exit code.
+        return False
+    return True
+
+
+def start_live_report(root, results, settings):
+    import select
+    if not live_report_state(results, phase='preparing', engine=settings['engine'],
+                             sampleIntervalSeconds=settings['sample_interval'],
+                             startedAt=datetime.datetime.now(datetime.timezone.utc).isoformat()):
+        print('Live report unavailable: could not write run metadata', file=sys.stderr)
+        return
+    command = [sys.executable, '-B', str(root/'tools/live_report.py'), str(results)]
+    if settings['engine'] == 'source':
+        command.extend(['--device', settings['device']])
+    try:
+        viewer = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  start_new_session=True, close_fds=True, text=True)
+        with viewer.stdout:
+            ready, _, _ = select.select([viewer.stdout], [], [], 5)
+            url = viewer.stdout.readline().strip() if ready else ''
+        if url.startswith('http://127.0.0.1:'):
+            print('Live report: '+url, flush=True)
+            return
+        if viewer.poll() is None:
+            viewer.terminate()
+            viewer.wait(timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    print('Live report unavailable: local preview did not start', file=sys.stderr)
+
+
 def run_measurement(root, results, settings, run, env, cwd):
     from performance.collect import stop_child, wait_for_cpu_tail
     from host_device_lock import inherited_device_fds
@@ -238,6 +278,9 @@ def run_measurement(root, results, settings, run, env, cwd):
     from native_crash import snapshot as native_snapshot, finish as finish_native
     native_baseline = None
     native_started = summary['startedAt']
+    has_live_report = (results/'live-run.json').is_file()
+    if has_live_report:
+        live_report_state(results, phase='starting', startedAt=summary['startedAt'])
     try:
         try:
             native_baseline = native_snapshot(settings, results/'native-crash/baseline', env)
@@ -262,8 +305,13 @@ def run_measurement(root, results, settings, run, env, cwd):
             summary['memoryReady'] = wait_for_performance_ready(perf, results/'performance/ready.json')
             collection_deadline=time.monotonic()+settings.get('collection_minutes',settings['minutes'])*60
             monitor = subprocess.Popen(run, cwd=cwd, env=env, start_new_session=True, pass_fds=inherited_device_fds(env))
+            if has_live_report:
+                live_report_state(results, phase='running')
             code = monitor.wait()
             summary['workloadEndedAt']=now()
+            if has_live_report:
+                phase = 'observation_only' if 'collection_minutes' in settings and code != 130 else 'finalizing'
+                live_report_state(results, phase=phase)
             if 'collection_minutes' in settings and code != 130:
                 from endurance import wait_for_collection
                 summary['collectionRequestedSeconds']=settings['collection_minutes']*60
@@ -397,6 +445,7 @@ def main():
     p.add_argument('--read-only',action=argparse.BooleanOptionalAction,default=None)
     p.add_argument('--novelty-seconds',type=int)
     p.add_argument('--config',type=Path)
+    p.add_argument('--live-report',action='store_true',help='Print a loopback link for this run’s live and final reports')
     p.add_argument('--dry-run',action='store_true',help='Print resolved commands without changing files or devices')
     a=p.parse_args()
     try:
@@ -414,6 +463,8 @@ def main():
     from run_provenance import pin_inputs, verify_media_policy
     pin_inputs(root,results,settings)
     print('Results: '+str(results),flush=True)
+    if a.live_report:
+        start_live_report(root, results, settings)
     def execute(command,log,**kwargs):
         print('Stage: '+log.name,flush=True)
         with log.open('w') as f:

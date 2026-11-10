@@ -8,12 +8,14 @@ def local_file(root, relative):
     path=(root/relative).resolve()
     return path if path.is_relative_to(root.resolve()) and path.is_file() else None
 
-def capture_assets(root, origin, epoch):
+def capture_assets(root, origin, epoch, *, folder="device"):
     if origin is None:return []
     assets=[]
     # These checkpoints were written alongside the first screenshot. A later
     # observation of the same page does not create a new screenshot timestamp.
-    for file in sorted((root/'exploration/device').rglob('observed-*.json')):
+    evidence = root/'exploration'/folder
+    files = evidence.glob('observed-*.json') if folder == 'live' else evidence.rglob('observed-*.json')
+    for file in sorted(files):
         if local_file(root,str(file.relative_to(root))) is None:continue
         shot=file.with_suffix('.png')
         if local_file(root,str(shot.relative_to(root))) is None:continue

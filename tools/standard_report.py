@@ -19,10 +19,8 @@ def epoch(s):
         return d.timestamp() if d.tzinfo else None
     except (ValueError,TypeError,AttributeError):return None
 
-def normalize(root,platform,run,summary,rows):
-    quality=read(root/'system-quality.json',{}) if platform=='android' else summary
-    origin=epoch(quality.get('startedAt')) if platform=='android' else epoch(run.get('startedAt'))
-    points=[];events=[];assets=[];warnings=[]
+def memory_samples(rows, platform, origin):
+    points=[]
     for i,row in enumerate(rows):
         mem=row.get('memory',{}) if platform=='android' else row.get('metrics',{})
         t=mem.get('elapsedSeconds',row.get('elapsedSeconds'))
@@ -33,6 +31,13 @@ def normalize(root,platform,run,summary,rows):
         status=mem.get('status') if platform=='android' else row.get('status')
         if status=='ok' and type(t) in (int,float) and math.isfinite(t) and t>=0 and type(value) is int and value>=0:
             points.append(dict(t=t,mib=value/1048576,pid=mem.get('pid',row.get('pid')),segment=mem.get('segmentId',row.get('segmentId')),source_index=i))
+    return points
+
+def normalize(root,platform,run,summary,rows):
+    quality=read(root/'system-quality.json',{}) if platform=='android' else summary
+    origin=epoch(quality.get('startedAt')) if platform=='android' else epoch(run.get('startedAt'))
+    points=memory_samples(rows,platform,origin)
+    events=[];assets=[];warnings=[]
     if platform=='android':
         log=root/'fastbot.log'
         for number,s in enumerate(log.read_text(errors='replace').splitlines() if log.exists() else [],1):
@@ -59,9 +64,7 @@ def normalize(root,platform,run,summary,rows):
     if not points:warnings.append('无可用内存采样，图表未评估；不能由此判定性能正常。')
     return dict(schema_version=VERSION,platform=platform,run_id=run.get('run_id',root.name),memory_metric='PSS' if platform=='android' else 'physical footprint',points=points,events=events,assets=assets,warnings=warnings,quality=quality)
 
-def cpu_panel(rows, data, platform, run, *, show_chart=True):
-    """Static interval CPU plot with separate, hidden-by-default evidence records."""
-    esc=lambda v:html.escape(str(v),quote=True)
+def cpu_samples(rows, platform, run):
     origin=epoch(run.get('startedAt')) if platform=='ios' else None
     points=[]
     for index,row in enumerate(rows):
@@ -71,6 +74,12 @@ def cpu_panel(rows, data, platform, run, *, show_chart=True):
             instant=epoch(row.get('timestamp'));t=instant-origin if instant is not None and origin is not None else None
         if cpu.get('status')!='ok' or type(value) not in (int,float) or not math.isfinite(value) or value<0 or type(t) not in (int,float) or not math.isfinite(t) or t<0:continue
         points.append(dict(t=t,value=value,pid=cpu.get('pid',row.get('pid')),segment=cpu.get('segmentId',row.get('segmentId')),interval=cpu.get('intervalSeconds'),index=index))
+    return points
+
+def cpu_panel(rows, data, platform, run, *, show_chart=True):
+    """Static interval CPU plot with separate, hidden-by-default evidence records."""
+    esc=lambda v:html.escape(str(v),quote=True)
+    points=cpu_samples(rows,platform,run)
     if not points:return ('<h2>CPU坐标与操作关联</h2><p>无有效CPU采样或时间基准，未评估；不补零。</p>' if show_chart else ''),[]
     end=max(60,math.ceil(max(p['t'] for p in points)/60)*60);high=max(100,math.ceil(max(p['value'] for p in points)/50)*50)
     x=lambda t:70+960*t/end;y=lambda v:330-270*v/high
