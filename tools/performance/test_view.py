@@ -8,7 +8,7 @@ class HumanReportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)
             report.generate_report(root)
-            page=(root/'report.html').read_text()
+            page=(root/'performance-detail.html').read_text()
             self.assertIn('lang="zh-CN"',page)
             self.assertIn('【数据不完整】',page)
             self.assertIn('无法判断是否发生 JS 异常',page)
@@ -24,7 +24,7 @@ class HumanReportTests(unittest.TestCase):
             root=Path(folder)
             (root/'run-summary.json').write_text(json.dumps({'exploration':{'executed':8,'progressCount':3,'noEffectCount':4,'blockedActionCount':2,'recoveries':1,'completed':False,'stopReason':'no_progress_exhausted'}}))
             report.generate_report(root)
-            page=(root/'report.html').read_text()
+            page=(root/'performance-detail.html').read_text()
             self.assertIn('【探索受阻】',page)
             self.assertIn('探索效果',page)
             self.assertIn('已发出操作 8',page)
@@ -38,7 +38,7 @@ class FailureEvidenceReportTests(unittest.TestCase):
   import json
   with tempfile.TemporaryDirectory() as folder:
    root=Path(folder);(root/'run-summary.json').write_text(json.dumps({'exploration':{'completed':False,'executed':None,'rejected':None,'evidenceStatus':'unavailable','stopReason':'evidence_unavailable','xcresultAvailable':False}}))
-   report.generate_report(root);page=(root/'report.html').read_text()
+   report.generate_report(root);page=(root/'performance-detail.html').read_text()
    self.assertIn('【探索记录不完整】',page);self.assertIn('已发出操作 未采集',page)
    self.assertIn('导出诊断',page);self.assertNotIn('已发出操作 None',page)
 
@@ -48,7 +48,7 @@ class LookupDetailsReportTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as folder:
    root=Path(folder)
    (root/'run-summary.json').write_text(json.dumps({'exploration':{'completed':False,'targetResolutionReasons':{'ambiguous_hittable_targets':1},'liveLookupReasons':{'not_hittable':7,'query_timeout':2}}}))
-   report.generate_report(root);page=(root/'report.html').read_text()
+   report.generate_report(root);page=(root/'performance-detail.html').read_text()
    self.assertIn('实时控件校验',page)
    self.assertIn('控件不可点击：7',page)
    self.assertIn('查询超时：2',page)

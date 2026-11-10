@@ -49,9 +49,11 @@ class ReportTests(unittest.TestCase):
             (p/'monitor/report.json').write_text(json.dumps({'errors':[{'category':'JS','message':'<script>alert(1)</script>','observedAt':'2026-10-22T00:00:20Z','precedingLogContext':['<img>'],'followingLogContext':[]}]}))
             (p/'monitor/fastbot.log').write_text('2026-10-22 08:00:05.000+0800 state g0s1 action CLICK pos[1,2]\n')
             result=report.generate_report(p)
-            h=(p/'report.html').read_text()
+            h=(p/'performance-detail.html').read_text()
             self.assertNotIn('<script>alert',h); self.assertIn('&lt;script&gt;',h)
             self.assertGreaterEqual(h.count('<polyline '),3)
+            self.assertNotIn('r="3"',h)
+            self.assertIn('href="report.html#metric-chart"',h)
             self.assertIn('CLICK',h); self.assertIn('not_evaluated',h)
             with (p/'performance/memory.csv').open() as f:
                 self.assertEqual(int(next(csv.DictReader(f))['physicalFootprintBytes']),100*MIB)

@@ -1,5 +1,5 @@
 # coding: utf-8
-"""Offline standard report v1. No device access, external resources or JavaScript."""
+"""Offline standard report v1. No device access or external resources."""
 import datetime as dt
 import html
 import json
@@ -59,7 +59,7 @@ def normalize(root,platform,run,summary,rows):
     if not points:warnings.append('无可用内存采样，图表未评估；不能由此判定性能正常。')
     return dict(schema_version=VERSION,platform=platform,run_id=run.get('run_id',root.name),memory_metric='PSS' if platform=='android' else 'physical footprint',points=points,events=events,assets=assets,warnings=warnings,quality=quality)
 
-def cpu_panel(rows, data, platform, run):
+def cpu_panel(rows, data, platform, run, *, show_chart=True):
     """Static interval CPU plot with separate, hidden-by-default evidence records."""
     esc=lambda v:html.escape(str(v),quote=True)
     origin=epoch(run.get('startedAt')) if platform=='ios' else None
@@ -71,7 +71,7 @@ def cpu_panel(rows, data, platform, run):
             instant=epoch(row.get('timestamp'));t=instant-origin if instant is not None and origin is not None else None
         if cpu.get('status')!='ok' or type(value) not in (int,float) or not math.isfinite(value) or value<0 or type(t) not in (int,float) or not math.isfinite(t) or t<0:continue
         points.append(dict(t=t,value=value,pid=cpu.get('pid',row.get('pid')),segment=cpu.get('segmentId',row.get('segmentId')),interval=cpu.get('intervalSeconds'),index=index))
-    if not points:return '<h2>CPU坐标与操作关联</h2><p>无有效CPU采样或时间基准，未评估；不补零。</p>',[]
+    if not points:return ('<h2>CPU坐标与操作关联</h2><p>无有效CPU采样或时间基准，未评估；不补零。</p>' if show_chart else ''),[]
     end=max(60,math.ceil(max(p['t'] for p in points)/60)*60);high=max(100,math.ceil(max(p['value'] for p in points)/50)*50)
     x=lambda t:70+960*t/end;y=lambda v:330-270*v/high
     svg=['<h2>CPU坐标与操作关联</h2><p>单核100%口径，可超过100%。点值是计数器区间平均，不是瞬时值；点击点查看区间操作与前序截图。截图时间接近不代表因果。</p><svg id="cpu-chart" viewBox="0 0 1100 400" role="img" aria-label="CPU区间平均占用时间图">']
@@ -84,16 +84,17 @@ def cpu_panel(rows, data, platform, run):
         same=previous and (p['pid'],p['segment'])==(previous['pid'],previous['segment'])
         interval=p['interval'];known=type(interval) in (int,float) and math.isfinite(interval) and interval>0
         if not known and same and p['index']==previous['index']+1:interval=p['t']-previous['t'];known=interval>0
-        if same and p['index']==previous['index']+1 and known and 0<p['t']-previous['t']<=interval*1.5:
+        if show_chart and same and p['index']==previous['index']+1 and known and 0<p['t']-previous['t']<=interval*1.5:
             svg.append('<path d="M%.2f %.2fL%.2f %.2f" stroke="#7c3aed" stroke-width="2"/>'%(x(previous['t']),y(previous['value']),x(p['t']),y(p['value'])))
-        svg.append('<a href="#cpu-sample-%d"><circle cx="%.2f" cy="%.2f" r="5" fill="#7c3aed"><title>C%d %.2fs %.2f%%</title></circle></a>'%(i,x(p['t']),y(p['value']),i+1,p['t'],p['value']))
+        if show_chart:svg.append('<a href="#cpu-sample-%d"><circle cx="%.2f" cy="%.2f" r="5" fill="#7c3aed"><title>C%d %.2fs %.2f%%</title></circle></a>'%(i,x(p['t']),y(p['value']),i+1,p['t'],p['value']))
         start=max(0,p['t']-interval) if known else None
         events=[e for e in data['events'] if start is not None and start<e['t']<=p['t']]
         text='\n'.join('[%.3fs] %s (%s:%d)'%(e['t'],e['text'],e['source'],e['line']) for e in events) or ('无已记录关联事件，不代表静置。' if known else '缺少可靠区间长度，不猜测操作范围。')
         before=[s for s in data['assets'] if s['t']<=p['t']];shot=max(before,key=lambda s:s['t']) if before else None
         picture=('<p>前序截图早于采样 %.2f秒</p><a href="%s"><img loading="lazy" src="%s" alt="前序页面"></a>'%(p['t']-shot['t'],esc(shot['path']),esc(shot['path']))) if shot else '<p>无可验证的前序截图。</p>'
-        records.append('<article class="sample-record" id="cpu-sample-%d"><h3>C%d · %.2fs · CPU %.2f%%</h3><p>区间 %s；PID %s / 段 %s。iOS计数器时基为procAge；操作关联使用主机时间，缓冲延迟可能影响对齐。</p><div class="columns"><pre>%s</pre><div>%s</div></div><a href="#cpu-chart">返回CPU曲线</a></article>'%(i,i+1,p['t'],p['value'],esc('%.2f—%.2f秒'%(start,p['t']) if known else '未取得'),esc(p['pid']),esc(p['segment']),esc(text),picture))
-    svg.append('</svg><details><summary>展开CPU采样点索引（%d点）</summary>'%len(points))
+        records.append('<article class="sample-record" id="cpu-sample-%d"><h3>C%d · %.2fs · CPU %.2f%%</h3><p>区间 %s；PID %s / 段 %s。iOS计数器时基为procAge；操作关联使用主机时间，缓冲延迟可能影响对齐。</p><div class="columns"><pre>%s</pre><div>%s</div></div><a href="#%s">返回CPU曲线</a></article>'%(i,i+1,p['t'],p['value'],esc('%.2f—%.2f秒'%(start,p['t']) if known else '未取得'),esc(p['pid']),esc(p['segment']),esc(text),picture,'cpu-chart' if show_chart else 'metric-timeline'))
+    if not show_chart:svg=[]
+    svg.append(('</svg>' if show_chart else '')+'<details><summary>展开CPU采样点索引（%d点）</summary>'%len(points))
     svg.extend('<a href="#cpu-sample-%d">C%d · %.1fs · %.1f%%</a>'%(i,i+1,p['t'],p['value']) for i,p in enumerate(points));svg.append('</details>')
     return ''.join(svg)+''.join(records),points
 
@@ -171,9 +172,9 @@ def render(root,platform,run,summary=None,rows=None):
         if delta is not None:intervals.append((delta,i,start,p['t']))
         picture=('<p>前序截图早于采样 %.2f秒</p><a href="%s"><img loading="lazy" src="%s" alt="前序页面"></a>'%(p['t']-shot['t'],esc(shot['path']),esc(shot['path']))) if shot else '<p>无可验证的前序截图。</p>'
         actions='\n'.join('[%.3fs] %s (%s:%d)'%(e['t'],e['text'],e['source'],e['line']) for e in ev) or '无可关联事件；不能据此推断设备处于静置。'
-        cards.append('<article class="sample-record" id="sample-%d"><h3>P%d · %.2fs · %.2f MiB · Δ %s</h3><p>PID %s / 段 %s</p><div class="columns"><pre>%s</pre><div>%s</div></div><a href="#memory-chart">返回曲线</a></article>'%(i,i+1,p['t'],p['mib'],esc('%.2f MiB'%delta if delta is not None else '无连续同段基线'),esc(p['pid']),esc(p['segment']),esc(actions),picture))
+        cards.append('<article class="sample-record" id="sample-%d"><h3>P%d · %.2fs · %.2f MiB · Δ %s</h3><p>PID %s / 段 %s</p><div class="columns"><pre>%s</pre><div>%s</div></div><a href="#%s">返回曲线</a></article>'%(i,i+1,p['t'],p['mib'],esc('%.2f MiB'%delta if delta is not None else '无连续同段基线'),esc(p['pid']),esc(p['segment']),esc(actions),picture,'metric-timeline' if platform=='ios' else 'memory-chart'))
     chart='<p>没有可用数据。</p>'
-    if samples:
+    if samples and platform!='ios':
         maxt=max(60,math.ceil(max(p['t'] for p in samples)/60)*60);maxv=max(200,math.ceil(max(p['mib'] for p in samples)/200)*200);x=lambda t:70+960*t/maxt;y=lambda v:330-270*v/maxv
         svg=['<svg id="memory-chart" viewBox="0 0 1100 400" role="img" aria-label="内存时间坐标图">']
         for v in range(0,maxv+1,200):svg.append('<path d="M70 %.2fH1030" stroke="#ddd"/><text x="60" y="%.2f" text-anchor="end">%d</text>'%(y(v),y(v)+5,v))
@@ -243,18 +244,25 @@ def render(root,platform,run,summary=None,rows=None):
         return label+'：'+str(state)+' · 有效 '+str(value.get('validSampleCount',value.get('validSamples','未记录')))+' · 覆盖 '+coverage+' · 最长间隔 '+str(value.get('maxGapSeconds','未记录'))+' 秒'
     memory=measurement.get('memory',measurement) if platform=='ios' else measurement.get('memory',{})
     brief=metric_brief('内存',memory)+'；'+metric_brief('CPU',measurement.get('cpu',{}))
-    chart=mark_crashes(chart,crashes,samples)
-    page+='<h2>系统采样质量</h2><p>'+esc(brief)+'</p><p>采集质量不等于性能达标；缺失指标不补零。</p><details><summary>查看缺测、进程分段与完整质量数据</summary><pre>'+esc(json.dumps(measurement,ensure_ascii=False,indent=2))+'</pre></details><h2>内存坐标与操作关联</h2><p>点击蓝点查看固定记录；不依赖JavaScript。缺测、进程分段和过大间隔不连线。</p>'+chart
-    page+='<h2>最大内存增量区间</h2><table><tr><th>区间</th><th>增量</th></tr>'+(top or '<tr><td colspan="2">无可比较的连续同段增量</td></tr>')+'</table><h2>专项诊断</h2><p>重复路径／静置回落／内存分项：未评估。</p><details><summary>查看诊断范围与缺失证据说明</summary><p>本标准不从随机事件推断受控复测。没有专门固定路径、静置窗口及分项证据时均为未评估；不得从日志静默推断静置。需要单独安排诊断并保留原模型探索结果。</p></details>'
-    cpu_html,cpu_points=cpu_panel(rows,d,platform,run)
+    cpu_html,cpu_points=cpu_panel(rows,d,platform,run,show_chart=platform!='ios')
     d['cpu_points']=cpu_points
+    if platform=='ios':
+        from ios_metric_timeline import metric_timeline
+        chart=('<h2>内存和 CPU 时间对照</h2><p>上下折线共用时间轴。悬浮或用方向键查看采样和前序截图；'
+               '使用缩放按钮或 Ctrl/⌘ + 滚轮缩放，滑块平移。CPU 是区间均值，单核为 100%。缺测与进程切换处断线。</p>'
+               +metric_timeline(samples,cpu_points,d['assets'],crashes,interval))
+    else:
+        chart=('<h2>内存坐标与操作关联</h2><p>点击蓝点查看固定记录；不依赖JavaScript。缺测、进程分段和过大间隔不连线。</p>'
+               +mark_crashes(chart,crashes,samples))
+    page+='<h2>系统采样质量</h2><p>'+esc(brief)+'</p><p>采集质量不等于性能达标；缺失指标不补零。</p><details><summary>查看缺测、进程分段与完整质量数据</summary><pre>'+esc(json.dumps(measurement,ensure_ascii=False,indent=2))+'</pre></details>'+chart
+    page+='<h2>最大内存增量区间</h2><table><tr><th>区间</th><th>增量</th></tr>'+(top or '<tr><td colspan="2">无可比较的连续同段增量</td></tr>')+'</table><h2>专项诊断</h2><p>重复路径／静置回落／内存分项：未评估。</p><details><summary>查看诊断范围与缺失证据说明</summary><p>本标准不从随机事件推断受控复测。没有专门固定路径、静置窗口及分项证据时均为未评估；不得从日志静默推断静置。需要单独安排诊断并保留原模型探索结果。</p></details>'
     (root/'standard-report.json').write_text(json.dumps(d,ensure_ascii=False,indent=2),encoding='utf-8')
     cpu_table='<table><tr><th>经过秒</th><th>CPU 单核%</th></tr>'+''.join('<tr><td>%.2f</td><td>%.2f</td></tr>'%(p['t'],p['value']) for p in cpu_points)+'</table>' if cpu_points else '<p>无有效CPU采样，未评估。</p>'
-    page+=mark_crashes(cpu_html,crashes,cpu_points)
+    page+=cpu_html if platform=='ios' else mark_crashes(cpu_html,crashes,cpu_points)
     if platform=='ios' and crashes:
         page+='<p class="note">【发现异常】 · Jetsam终止 '+str(sum(c['kind']=='jetsam_kill' for c in crashes))+'</p>'
     page+=crash_section(crashes)
     page+='<details><summary>查看CPU逐点数据</summary>'+cpu_table+'</details><h2>CPU测量</h2><p>单核100%口径，可超过100%；质量以系统采样报告为准。CPU未采集不能补零。</p><h2>故障与恢复</h2><details><summary>查看故障、采集错误与恢复证据</summary><pre>'+esc(json.dumps({'findings':run.get('findings',run.get('nativeCrash',{})),'cleanup':run.get('cleanup'),'errors':run.get('collection_errors',[])},ensure_ascii=False,indent=2))+'</pre></details>'
     sample_index=' '.join('<a href="#sample-%d">P%d · %.1fs · %.1f MiB</a>'%(i,i+1,p['t'],p['mib']) for i,p in enumerate(samples))
-    page+='<h2>采样点与操作记录</h2><p>共 '+str(len(samples))+' 个采样点。点击曲线蓝点或展开索引选择，仅显示当前记录。</p><details><summary>展开全部采样点索引</summary>'+sample_index+'</details>'+''.join(cards)+'<h2>证据与缺失项</h2><p>'+esc('；'.join(d['warnings']))+'</p>'+''.join(links)+'<a href="standard-report.json">标准化关联数据</a></main></html>'
+    page+='<h2>采样点与操作记录</h2><p>共 '+str(len(samples))+' 个采样点。展开索引选择，仅显示当前记录。</p><details><summary>展开全部采样点索引</summary>'+sample_index+'</details>'+''.join(cards)+'<h2>证据与缺失项</h2><p>'+esc('；'.join(d['warnings']))+'</p>'+''.join(links)+'<a href="standard-report.json">标准化关联数据</a></main></html>'
     (root/'report.html').write_text(page,encoding='utf-8');return root/'report.html'

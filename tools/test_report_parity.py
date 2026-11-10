@@ -6,7 +6,7 @@ class ReportParityTests(unittest.TestCase):
  def test_android_visual_contract(self):
   contract=json.loads((Path(__file__).parent/'report_template_contract.json').read_text())
   with tempfile.TemporaryDirectory() as t:
-   root=Path(t);render(root,'ios',{})
+   root=Path(t);render(root,'android',{})
    page=(root/'report.html').read_text()
    self.assertEqual(re.search(r'<style>(.*?)</style>',page,re.S)[1],contract['style'])
    self.assertEqual(re.findall(r'<h2[^>]*>(.*?)</h2>',page),contract['headings'])
