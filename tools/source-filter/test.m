@@ -9,8 +9,13 @@ int main(int argc,const char**argv){@autoreleasepool{
  NSDictionary*modal=N(@"",@"other",@[@0,@190,@390,@475],marks);
  NSDictionary*raw=N(@"",@"other",@[@0,@0,@390,@844],@[N(@"库存查询",@"staticText",@[@140,@50,@100,@30],@[]),N(@"筛选",@"button",@[@320,@130,@50,@40],@[]),modal]);
  NSDictionary*page=[FBTreeAdapter pageFromSnapshot:[p projectSnapshot:raw] bundleID:@"app"];
- NSArray*c=page[@"candidates"];check(c.count==1,@"only reviewed filter apply, no obscured background");check([c[0][@"label"] isEqual:@"确定"],@"filter apply is scoped");
- check([p allowsAction:@{@"act":@"CLICK",@"pos":c[0][@"bounds"]} target:c[0] inSnapshot:raw],@"fresh filter apply admitted");
- NSDictionary*outside=N(@"确定",@"button",@[@109,@605,@268,@45],@[]);check([[[FBTreeAdapter pageFromSnapshot:[p projectSnapshot:outside] bundleID:@"app"] objectForKey:@"candidates"] count]==0,@"generic confirm never allowed");
- if(argc>1){NSData*d=[NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];NSDictionary*saved=[NSJSONSerialization JSONObjectWithData:d options:0 error:nil];NSDictionary*real=[FBTreeAdapter pageFromSnapshot:[p projectSnapshot:saved[@"snapshot"]] bundleID:@"app"];check([real[@"candidates"] count]>0,@"real captured filter has legal exit");for(NSDictionary*x in real[@"candidates"])check(![x[@"label"] isEqual:@"筛选"]&&! [x[@"label"] isEqual:@"重置"],@"real background/reset excluded");}
+ for (NSDictionary *target in page[@"candidates"])
+  check(![@[@"确定",@"重置"] containsObject:target[@"label"]],@"Inventory layout must not grant confirm or reset");
+ if (argc > 1) {
+  NSData *data=[NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];
+  NSDictionary *saved=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+  NSArray *targets=[FBTreeAdapter pageFromSnapshot:[p projectSnapshot:saved[@"snapshot"]] bundleID:@"app"][@"candidates"];
+  for (NSDictionary *target in targets)
+   check(![@[@"确定",@"重置"] containsObject:target[@"label"]],@"Captured form cannot bypass read-only admission");
+ }
  NSLog(@"filter scope passed");}return 0;}

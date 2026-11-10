@@ -12,6 +12,40 @@ def detect_js_error(message):
         return 'js_engine_error'
     return None
 
+class RetainedLog:
+    """Keep a current segment and its predecessor. Detection uses the live stream."""
+    def __init__(self, path, limit):
+        self.path, self.limit = path, limit
+        self.previous = path.with_name(path.name + '.1')
+        self.stream = path.open('wb')
+        self.size = self.rotations = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.stream.close()
+
+    def write(self, data):
+        if isinstance(data, str):
+            data = data.encode('utf-8', errors='replace')
+        if self.limit:
+            while len(data) > self.limit - self.size:
+                take = self.limit - self.size
+                self.stream.write(data[:take])
+                data = data[take:]
+                self.stream.close()
+                self.path.replace(self.previous)
+                self.stream = self.path.open('wb')
+                self.size = 0
+                self.rotations += 1
+        self.stream.write(data)
+        self.size += len(data)
+
+    def flush(self):
+        self.stream.flush()
+
+
 def stop(process):
     if process and process.poll() is None:
         try:
@@ -48,21 +82,51 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--pmd', required=True, help='pymobiledevice3 executable')
     p.add_argument('--udid', required=True)
-    p.add_argument('--process', default='hxl-host-app')
+    p.add_argument('--process', required=True)
     p.add_argument('--seconds', type=float, default=90)
     p.add_argument('--out', required=True)
     p.add_argument('--source-run-id')
     p.add_argument('--source-runner-bundle', default='com.fastbot.local.runner.xctrunner')
     p.add_argument('--source-stop-grace', type=float, default=30)
+    p.add_argument('--log-max-mib', type=int, default=0, help='Max MiB per retained log segment, 0 for uncapped logs')
+    p.add_argument('--allow-quiet-target', action='store_true', help='Allow a connected log stream with no target lines')
     p.add_argument('--run', nargs=argparse.REMAINDER, help='Fastbot command; no shell evaluation')
     args = p.parse_args()
     if not math.isfinite(args.source_stop_grace) or args.source_stop_grace <= 0 or args.source_stop_grace > 60:
         p.error('--source-stop-grace must be > 0 and <= 60 seconds')
+    if not 0 <= args.log_max_mib <= 256:
+        p.error('--log-max-mib must be 0 to 256')
     if args.seconds <= 0:
         p.error('--seconds must be positive')
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=False)
-    events = queue.Queue()
+    events = queue.Queue(maxsize=1024)
+    finished = threading.Event()
+    log_errors = queue.SimpleQueue()
+    pumps = []
+    limit = args.log_max_mib * 1024 * 1024
+
+    def enqueue(event):
+        while not finished.is_set():
+            try:
+                events.put(event, timeout=.2)
+                return
+            except queue.Full:
+                pass
+
+    def retain(stream, log):
+        def drain():
+            try:
+                with stream:
+                    for chunk in iter(lambda: stream.read1(65536), b''):
+                        log.write(chunk)
+                        log.flush()
+            except OSError as exc:
+                log_errors.put(str(exc))
+        thread = threading.Thread(target=drain, daemon=True)
+        pumps.append(thread)
+        thread.start()
+
     context = collections.deque(maxlen=40)
     errors = []
     lines = 0
@@ -79,21 +143,26 @@ def main():
     from host_device_lock import inherited_device_fds
     automation_fds=inherited_device_fds(os.environ)
     started = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    with (out/'device.log').open('w') as raw, (out/'collector.stderr.log').open('w') as err, (out/'fastbot.log').open('w') as test_log:
+    with (RetainedLog(out/'device.log', limit) as raw,
+          RetainedLog(out/'collector.stderr.log', limit) as err,
+          RetainedLog(out/'fastbot.log', limit) as test_log):
         try:
-            collector = subprocess.Popen(log_cmd, stdout=subprocess.PIPE, stderr=err,
-                                         text=True, bufsize=1, start_new_session=True)
+            collector = subprocess.Popen(log_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                         start_new_session=True)
+            retain(collector.stderr, err)
             def read():
                 try:
                     for line in collector.stdout:
-                        events.put(line)
+                        enqueue(line)
                 finally:
-                    events.put(None)
+                    enqueue(None)
             reader = threading.Thread(target=read, daemon=True)
             reader.start()
             deadline = time.monotonic() + args.seconds
             ready_deadline = time.monotonic() + min(15, args.seconds)
             while True:
+                if not log_errors.empty():
+                    raise OSError(log_errors.get())
                 now = time.monotonic()
                 if test is not None and test.poll() is not None:
                     test_exit = test.returncode
@@ -108,7 +177,8 @@ def main():
                             stop(test)
                         break
                 elif now >= deadline or (finish_deadline is not None and now >= finish_deadline):
-                    reason = 'test_finished' if test_exit is not None else 'duration_elapsed'
+                    reason = ('collector_exited' if collector.poll() is not None else
+                              'test_finished' if test_exit is not None else 'duration_elapsed')
                     break
                 elif args.run and not ready and now >= ready_deadline:
                     reason = 'device_log_stream_not_ready'
@@ -130,18 +200,19 @@ def main():
                 ready = True
                 if Path(entry['filename']).name == args.process:
                     message = entry['message']
+                    diagnostic = message[:4096] if limit else message
                     raw.write(line)
                     raw.flush()
                     lines += 1
                     for error in errors:
                         if len(error['followingLogContext']) < 40:
-                            error['followingLogContext'].append(message)
+                            error['followingLogContext'].append(diagnostic)
                     category = detect_js_error(message)
-                    if category:
+                    if category and (not limit or len(errors) < 10):
                         errors.append({'observedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                                       'category': category, 'message': message,
+                                       'category': category, 'message': diagnostic,
                                        'precedingLogContext': list(context), 'followingLogContext': []})
-                        print('JS ERROR: ' + message, flush=True)
+                        print('JS ERROR: ' + diagnostic, flush=True)
                         if error_deadline is None:
                             reason = 'js_error'
                             # Let the Runner stop actions and finalize XCTest attachments;
@@ -153,10 +224,11 @@ def main():
                             else:
                                 stop(test)
                                 error_deadline = time.monotonic() + 2
-                    context.append(message)
+                    context.append(diagnostic)
                 if args.run and test is None and not errors:
-                    test = subprocess.Popen(args.run, stdout=test_log, stderr=subprocess.STDOUT, pass_fds=automation_fds,
+                    test = subprocess.Popen(args.run, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, pass_fds=automation_fds,
                                             start_new_session=True)
+                    retain(test.stdout, test_log)
         except OSError as exc:
             reason = 'collection_or_test_launch_failed'
             print(str(exc), file=err, flush=True)
@@ -167,17 +239,26 @@ def main():
                 test_exit = test.returncode
             stop(test)
             if test is not None: test_exit = test.returncode
+            finished.set()
             stop(collector)
+            for pump in pumps:
+                pump.join(timeout=5)
+            if not log_errors.empty() or any(pump.is_alive() for pump in pumps):
+                reason = 'collection_or_test_launch_failed'
             if reader is not None:
                 reader.join(timeout=2)
             if collector is not None and collector.stdout is not None:
                 collector.stdout.close()
     failed = reason in ('collector_exited', 'device_log_stream_not_ready',
                         'collection_or_test_launch_failed', 'interrupted')
-    code = 2 if errors else 3 if failed else 4 if not lines else 5 if args.run and test_exit != 0 else 0
+    quiet = args.allow_quiet_target and ready and not lines
+    code = 2 if errors else 3 if failed else 4 if not lines and not quiet else 5 if args.run and test_exit != 0 else 0
     report = {'startedAt': started, 'process': args.process, 'device': args.udid,
-              'status': 'js_error' if errors else 'inconclusive' if code in (3,4,5) else 'no_js_error_observed',
+              'status': ('js_error' if errors else 'inconclusive' if code in (3,4,5)
+                         else 'no_target_logs_observed' if quiet else 'no_js_error_observed'),
               'reason': reason, 'deviceStreamReady': ready, 'targetLogLines': lines,
+              'logRetention': {'segmentLimitBytes': limit, 'maxSegmentsPerLog': 2 if limit else 1,
+                               'rotations': {log.path.name: log.rotations for log in (raw, err, test_log)}},
               'errors': errors, 'testExitCode': test_exit, 'exitCode': code, 'stopRequest':stop_request,
               'limitations': 'Only emitted device logs are observed; absence of a match does not prove JS health. No source maps or invisible/caught exceptions.'}
     (out/'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))

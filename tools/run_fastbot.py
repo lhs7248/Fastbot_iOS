@@ -78,11 +78,20 @@ MUTATION_WORDS = ('取消订单',
 
 def load_settings(values):
     if not isinstance(values,dict):raise ValueError('configuration must be an object')
-    allowed={'collection_minutes','preserve_process','cpu_required','device','bundle_id','process','team','pmd','minutes','throttle','sample_interval','memory_growth_rate','memory_growth_ratio','engine','read_only','allowed_labels','blocked_modules','novelty_seconds','business_profile'}
+    allowed={'collection_minutes','preserve_process','cpu_required','device','bundle_id','process','team','pmd','minutes','throttle','sample_interval','memory_growth_rate','memory_growth_ratio','engine','read_only','allowed_labels','blocked_modules','novelty_seconds','business_profile','monkey'}
     if set(values)-allowed:raise ValueError('unknown configuration keys: '+', '.join(sorted(set(values)-allowed)))
     result={'preserve_process':False,'cpu_required':True,'read_only':True,'allowed_labels':[],'blocked_modules':[],'novelty_seconds':180,'minutes':10,'throttle':300,'sample_interval':5,'memory_growth_rate':None,'memory_growth_ratio':None,**values}
     result.setdefault('engine','source')
     if result['engine'] not in ('source','legacy'):raise ValueError('engine must be source or legacy')
+    if type(result.get('monkey', False)) is not bool:
+        raise ValueError('monkey must be boolean')
+    if result.get('monkey') and (
+        result['engine'] != 'source' or result['read_only'] is not False
+        or result['allowed_labels'] or result['blocked_modules']
+        or 'business_profile' in result
+    ):
+        raise ValueError('monkey requires source mode without business or read-only rules')
+
     for key in ('device','bundle_id','process','team'):
         value=result.get(key)
         if not isinstance(value,str) or not value or value!=value.strip() or len(value)>255 or any(ord(ch)<32 or ord(ch)==127 for ch in value):raise ValueError('invalid '+key)
@@ -123,6 +132,22 @@ def load_settings(values):
             raise ValueError('business_profile requires source read_only and novelty_seconds=180')
     return result
 
+def resolve_cli_settings(root, args):
+    config = args.config or root/'fastbot.local.json'
+    values = json.loads(config.read_text()) if args.config is not None or config.exists() else {}
+    if not isinstance(values, dict):
+        raise ValueError('configuration must be an object')
+    overrides = {key: value for key, value in vars(args).items()
+                 if value is not None and key not in ('dry_run', 'config')}
+    if args.bundle_id is not None and args.config is None and args.read_only is not True and args.engine != 'legacy':
+        # Reuse only host setup. A different app must not inherit the previous
+        # app's executable, business profile or safety policy.
+        values = {key: values[key] for key in ('device', 'team', 'pmd') if key in values}
+        # prepare_memory_target resolves the real executable before collectors start.
+        values.update(monkey=True, read_only=False, process=args.bundle_id)
+    return load_settings({**values, **overrides})
+
+
 def engine_state(state, engine):
     return state / ('source' if engine == 'source' else 'legacy')
 
@@ -136,10 +161,17 @@ def make_commands(root,state,results,settings):
     common=['-workspace','Fastbot-iOS.xcworkspace','-scheme','FastbotRunner','-configuration','Release','-destination','platform=iOS,id='+settings['device'],'-derivedDataPath',str(state/'DerivedData')]
     build=['xcodebuild','build-for-testing',*common,'DEVELOPMENT_TEAM='+settings['team'],'PRODUCT_BUNDLE_IDENTIFIER=com.fastbot.local.runner','IPHONEOS_DEPLOYMENT_TARGET=15.0','CODE_SIGN_STYLE=Automatic','CODE_SIGN_IDENTITY=Apple Development']
     test=['xcodebuild','test-without-building',*common,'-resultBundlePath',str(results/'test.xcresult'),'-only-testing:FastbotRunner/FastbotRunner/testFastbot']
+    if settings.get('monkey'):
+        test.extend(['-test-timeouts-enabled', 'NO'])
     run=[sys.executable,str(root/'tools/js-monitor/monitor.py'),'--pmd',settings['pmd'],'--udid',settings['device'],'--process',settings['process'],'--seconds',str(settings['minutes']*60+180),'--out',str(results/'monitor'),'--run',*test]
     if settings.get('engine', 'source') == 'source':
         at = run.index('--run')
         run[at:at] = ['--source-run-id', results.name, '--source-runner-bundle', 'com.fastbot.local.runner.xctrunner']
+    if settings.get('monkey'):
+        at = run.index('--run')
+        run[at:at] = ['--log-max-mib', '16']
+    if settings.get('monkey'):
+        run.insert(run.index('--run'), '--allow-quiet-target')
     env={'BUNDLEID':settings['bundle_id'],'duration':str(settings['minutes']),'throttle':str(settings['throttle']), 'FASTBOT_RUN_ID':results.name}
     env.update(FASTBOT_READ_ONLY='1' if settings.get('read_only',True) else '0', FASTBOT_ALLOWED_LABELS=json.dumps(settings.get('allowed_labels',[]),ensure_ascii=False), FASTBOT_BLOCKED_MODULES=json.dumps(settings.get('blocked_modules',[]),ensure_ascii=False), FASTBOT_NOVELTY_SECONDS=str(settings.get('novelty_seconds',180)))
     env['FASTBOT_PRESERVE_PROCESS']='1' if settings.get('preserve_process') else '0'
@@ -189,7 +221,7 @@ def wait_for_performance_ready(process, path, timeout=45):
 
 
 def run_measurement(root, results, settings, run, env, cwd):
-    from performance.collect import stop_child
+    from performance.collect import stop_child, wait_for_cpu_tail
     from host_device_lock import inherited_device_fds
     from performance.report import generate_report
     perf = monitor = None
@@ -200,6 +232,8 @@ def run_measurement(root, results, settings, run, env, cwd):
                'cpuRequired':settings.get('cpu_required',True),'sampleIntervalSeconds': settings['sample_interval'],
                'memoryGrowthThresholds': ({'slopeMiBPerMin':settings['memory_growth_rate'], 'peakOverBaselineRatio':settings['memory_growth_ratio']} if settings.get('memory_growth_rate') is not None else None),
                'monitorReport': str(results/'monitor/report.json'), 'results': str(results)}
+    if settings.get('monkey'):
+        summary['mode'] = 'monkey'
     code = 1
     from native_crash import snapshot as native_snapshot, finish as finish_native
     native_baseline = None
@@ -238,6 +272,16 @@ def run_measurement(root, results, settings, run, env, cwd):
                 summary['collection']=wait_for_collection(perf,results,collection_deadline,
                     summary['memoryReady']['pid'],max_gap=max(30,settings['sample_interval']*3))
                 if summary['collection']['status']!='duration_reached' and code==0:code=6
+            require_memory_tail = settings.get('monkey', False)
+            if (code == 0 or require_memory_tail) and settings.get('cpu_required', True):
+                expected_pid = summary['memoryReady']['pid'] if settings.get('preserve_process') else None
+                tail = wait_for_cpu_tail(perf, results/'performance/samples.jsonl',
+                                         summary['workloadEndedAt'], expected_pid,
+                                         timeout=max(5, 2 * settings['sample_interval']),
+                                         require_memory=require_memory_tail)
+                summary['cpuTail'] = {'status': 'covered' if tail else 'missing', 'sampleAt': tail}
+                if require_memory_tail:
+                    summary['memoryTail'] = dict(summary['cpuTail'])
 
     except KeyboardInterrupt:
         code = 130
@@ -289,7 +333,9 @@ def run_measurement(root, results, settings, run, env, cwd):
             # A successful test with insufficient memory data is not a successful measurement.
             quality = performance.get('quality', {})
             state = quality.get('status') if isinstance(quality, dict) else quality
-            if code == 0 and (state != 'ok' or (settings.get('cpu_required',True) and performance.get('cpu',{}).get('quality')!='ok')):
+            cpu_ok = (performance.get('cpu', {}).get('quality') == 'ok' and
+                      summary.get('cpuTail', {}).get('status') == 'covered')
+            if code == 0 and (state != 'ok' or (settings.get('cpu_required', True) and not cpu_ok)):
                 code = 6
             summary.update(exitCode=code, performanceReport=str(results/'performance/summary.json'),
                            htmlReport=str(results/'report.html'))
@@ -319,6 +365,10 @@ def run_measurement(root, results, settings, run, env, cwd):
                 code=7
                 summary['exitCode']=code
                 summary['acceptance']=ios_acceptance(settings,summary,monitor_evidence,performance_evidence)
+        if settings.get('monkey') and code == 0 and not summary['acceptance']['tool_acceptance']['passed']:
+            code = 7
+            summary['exitCode'] = code
+            summary['acceptance'] = ios_acceptance(settings, summary, monitor_evidence, performance_evidence)
         (results/'acceptance.json').write_text(json.dumps(summary['acceptance'],ensure_ascii=False,indent=2))
         (results/'run-summary.json').write_text(json.dumps(summary, indent=2))
         try:
@@ -348,20 +398,21 @@ def main():
     p.add_argument('--novelty-seconds',type=int)
     p.add_argument('--config',type=Path)
     p.add_argument('--dry-run',action='store_true',help='Print resolved commands without changing files or devices')
-    a=p.parse_args();config=a.config or root/'fastbot.local.json'
+    a=p.parse_args()
     try:
-        values=json.loads(config.read_text()) if a.config is not None or config.exists() else {}
-        values.update({k:v for k,v in vars(a).items() if v is not None and k not in ('dry_run','config')})
-        settings=load_settings(values)
+        settings=resolve_cli_settings(root,a)
     except (ValueError,OSError) as e:p.error(str(e))
     state=root/'.fastbot';build_state=engine_state(state,settings['engine']);workspace=build_state/'workspace'
     stamp=datetime.datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:6]
     results=state/'results'/stamp
-    settings['pmd']=settings.get('pmd') or shutil.which('pymobiledevice3') or str(state/'venv/bin/pymobiledevice3')
+    configured_pmd=settings.get('pmd')
+    settings['pmd']=configured_pmd or shutil.which('pymobiledevice3') or str(state/'venv/bin/pymobiledevice3')
     build,run,extra_env=make_commands(root,build_state,results,settings)
     if a.dry_run:
         print(json.dumps({'cwd':str(workspace),'build':build,'run':run,'environment':extra_env,'performance':make_performance_command(root,results,settings)},indent=2));return 0
     results.mkdir(parents=True)
+    from run_provenance import pin_inputs, verify_media_policy
+    pin_inputs(root,results,settings)
     print('Results: '+str(results),flush=True)
     def execute(command,log,**kwargs):
         print('Stage: '+log.name,flush=True)
@@ -380,19 +431,26 @@ def main():
         lock=(state/'run.lock').open('w')
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         if not Path(settings['pmd']).is_file():
-            if a.pmd or values.get('pmd'):raise RuntimeError('Configured pymobiledevice3 executable does not exist')
+            if configured_pmd:raise RuntimeError('Configured pymobiledevice3 executable does not exist')
             execute([sys.executable,'-m','venv',str(state/'venv')],results/'setup-venv.log')
             execute([str(state/'venv/bin/pip'),'install','pymobiledevice3==11.40.2'],results/'setup-dependencies.log')
         # A local-only workspace excludes the optional injected stub and its remote dependencies.
+        # Replace the source tree so removed native files cannot linger in the
+        # reusable Xcode workspace and be picked up by the pod source glob.
+        staged_source = workspace/'SourceEngine'
+        if staged_source.exists():
+            shutil.rmtree(staged_source)
         shutil.copytree(root/'Fastbot-iOS',workspace,dirs_exist_ok=True,ignore=shutil.ignore_patterns('Pods','build','*.xcworkspace','*.xcuserdatad','xcuserdata'))
         (workspace/'Podfile').write_text(workspace_podfile(settings['engine']))
         shutil.copy2(root/'LICENSE',build_state/'LICENSE')
         execute(['pod','install','--no-repo-update'],results/'pods.log',cwd=workspace)
         env={**os.environ,**extra_env,'FASTBOT_DEVICE_LOCK_FD':str(device_lock.fd)}
         execute(build,results/'build.log',cwd=workspace,env=env)
+        if settings.get('monkey'):
+            verify_media_policy(build_state/'DerivedData/Build/Products',results)
         # Collect performance before the log monitor starts Fastbot and launches the target.
         return run_measurement(root, results, settings, run, env, workspace)
-    except (OSError,RuntimeError) as e:
+    except (OSError,RuntimeError,ValueError) as e:
         write_startup_failure(results,settings,1,str(e))
         print('Fastbot failed: '+str(e),file=sys.stderr);return 1
     except KeyboardInterrupt:

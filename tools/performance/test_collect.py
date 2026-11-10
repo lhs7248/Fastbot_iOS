@@ -1,3 +1,9 @@
+import datetime as dt
+import json
+import tempfile
+from pathlib import Path
+from unittest.mock import Mock
+import collect
 import unittest
 from collect import SegmentTracker, normalize_frame, build_command, source_timing, SampleCadence
 class SampleTests(unittest.TestCase):
@@ -110,3 +116,42 @@ class ShutdownWindowTests(CollectorProcessTests):
   self.assertEqual(code,0)
   self.assertLess(meta['durationSeconds'],1)
   self.assertFalse(any(r['status']=='missing' for r in rows))
+
+class CpuTailTests(unittest.TestCase):
+    def test_replay_waits_for_a_valid_post_workload_cpu_sample(self):
+        workload_end = '2026-11-09T07:38:02.928529+00:00'
+        cutoff = dt.datetime.fromisoformat(workload_end)
+        last = {'timestamp': '2026-11-09T07:38:02.230781+00:00', 'pid': 33131,
+                'status': 'ok', 'cpu': {'status': 'ok'}}
+        archived_samples = json.dumps(last) + '\n'
+
+        with tempfile.TemporaryDirectory() as tmp:
+            samples = Path(tmp)/'samples.jsonl'
+            samples.write_text(archived_samples)
+            process = Mock()
+            process.poll.return_value = None
+            clock = 0
+            valid_timestamp = (cutoff + dt.timedelta(seconds=2)).isoformat()
+            bad_cpu = dict(last, timestamp=valid_timestamp, cpu={'status':'unavailable'})
+            wrong_pid = dict(last, timestamp=valid_timestamp, pid=last['pid']+1)
+            good_cpu = dict(last, timestamp=valid_timestamp)
+            replay = iter([bad_cpu, wrong_pid, good_cpu])
+
+            def sleep(seconds):
+                nonlocal clock
+                clock += seconds
+                with samples.open('a') as stream:
+                    stream.write(json.dumps(next(replay))+'\n')
+
+            self.assertEqual(collect.wait_for_cpu_tail(process, samples, workload_end, last['pid'],
+                                                     timeout=5, clock=lambda:clock, sleep=sleep), valid_timestamp)
+            self.assertGreater(clock, .2)
+
+    def test_exited_collector_cannot_cover_missing_tail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'samples.jsonl'
+            path.touch()
+            process=Mock()
+            process.poll.return_value=1
+            self.assertIsNone(collect.wait_for_cpu_tail(process, path, '2026-11-09T07:38:02+00:00',
+                                                       33131, timeout=5))

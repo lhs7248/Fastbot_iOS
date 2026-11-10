@@ -122,6 +122,10 @@ def evaluate(evidence):
     else:
         supplemental = dict(supplemental)
     required_gates = dict(gates)
+    if e.get('platform') == 'ios' and e.get('profile') == 'monkey':
+        gates['read_only'] = gate('not_configured', 'interactive_monkey')
+        required_gates.pop('read_only')
+        required_gates.pop('exploration')
     if supplemental['required']:
         required_gates['supplemental_stress'] = supplemental
     failed = sorted(k for k, v in required_gates.items() if v['status'] == 'failed')
@@ -287,6 +291,7 @@ def ios_native_observation(config, report, native):
 def ios_acceptance(config, report, monitor, performance):
     """Normalize iOS observations while retaining its narrower stability scope."""
     c, r = config, report
+    monkey = c.get('monkey') is True
     source = r.get('exploration') if isinstance(r.get('exploration'), dict) else {}
     profile = c.get('business_profile') if isinstance(c.get('business_profile'), dict) else {}
     quality = source.get('exploration_quality')
@@ -303,15 +308,21 @@ def ios_acceptance(config, report, monitor, performance):
     source_complete = conjunction(state(source.get('evidenceStatus'), 'complete', ['partial', 'incomplete']),
                                   source.get('finalOutcomePending') is False if type(source.get('finalOutcomePending')) is bool else None,
                                   source.get('finalSnapshotAvailable'))
+    target_lines = monitor.get('targetLogLines')
+    quiet = monkey and type(target_lines) is int and target_lines == 0 and monitor.get('status') == 'no_target_logs_observed'
     logs = conjunction(monitor.get('deviceStreamReady'),
-                       monitor.get('targetLogLines') > 0 if count(monitor.get('targetLogLines')) else None)
+                       (target_lines > 0 or quiet) if count(target_lines) else None)
     excluded, expected = source.get('excluded_modules'), c.get('blocked_modules')
+    if monkey and c.get('cpu_required', True):
+        memory_tail = r.get('memoryTail')
+        memory = ('ok' if isinstance(memory_tail, dict) and memory_tail.get('status') == 'covered'
+                  else 'incomplete') if memory == 'ok' else memory
     exclusions = conjunction(source.get('exclusion_runtime_verified'),
         set(excluded) == set(expected) if labels(excluded) and labels(expected) else None,
         empty_list(source.get('executed_excluded_modules')))
     code, monitor_code = r.get('exitCode'), r.get('monitorExitCode')
     js_observation=conjunction(logs, empty_list(monitor.get('errors')),
-                              state(monitor.get('status'), 'no_js_error_observed', ['js_error']),
+                              True if quiet else state(monitor.get('status'), 'no_js_error_observed', ['js_error']),
                               monitor.get('exitCode') == 0 if type(monitor.get('exitCode')) is int else None,
                               source.get('completed'))
     cpu_observation=ios_cpu_observation(c,r,performance)
@@ -319,7 +330,8 @@ def ios_acceptance(config, report, monitor, performance):
     native = r.get('nativeCrash') if isinstance(r.get('nativeCrash'), dict) else {}
     native_observation = ios_native_observation(c,r,native)
     result = evaluate(dict(platform='ios', run_id=r.get('run_id'),
-        profile='business_readonly' if profile and c.get('read_only') is True else 'context_only',
+        profile=('monkey' if monkey else
+                 'business_readonly' if profile and c.get('read_only') is True else 'context_only'),
         configured=dict(seconds=c.get('minutes') * 60 if count(c.get('minutes')) else None,
                         idle_seconds=c.get('novelty_seconds'), minimum_pages=profile.get('min_business_pages'),
                         minimum_details=profile.get('min_distinct_details'), require_catalogue=profile.get('require_catalogue'),
@@ -343,4 +355,6 @@ def ios_acceptance(config, report, monitor, performance):
     result['gates']['stability'].update(scope='JS/XCTest and observed OS reports; absence does not exclude delayed/unreported terminations or Jetsam',
                                        native_crash_status=observed(native_observation)['status'], native_evidence=native)
     result['runtime_observations']=dict(javascript_and_xctest=observed(js_observation), native_crash=observed(native_observation))
+    if monkey:
+        result['gates']['stability']['target_log_observation'] = ('no_target_logs_observed' if quiet else monitor.get('status', 'unavailable'))
     return result

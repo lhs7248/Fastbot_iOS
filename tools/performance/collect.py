@@ -138,6 +138,41 @@ def build_command(pmd, udid, process, interval, raw_path):
             '--output', str(raw_path)]
 
 
+def wait_for_cpu_tail(process, path, workload_ended_at, expected_pid, *, timeout,
+                      require_memory=False, clock=time.monotonic, sleep=time.sleep):
+    """Wait for a recorded CPU interval reaching the workload's end."""
+    cutoff = dt.datetime.fromisoformat(workload_ended_at.replace('Z', '+00:00'))
+    deadline = clock() + timeout
+    try:
+        stream = path.open('rb')
+    except FileNotFoundError:
+        return None
+    with stream:
+        while True:
+            offset = stream.tell()
+            line = stream.readline()
+            if line.endswith(b'\n'):
+                try:
+                    row = json.loads(line)
+                    if (row['status'] != 'ok' or row['cpu']['status'] != 'ok'
+                            or (expected_pid is not None and row['pid'] != expected_pid)
+                            or (require_memory and not any(byte_value(row['metrics'].get(key)) is not None
+                                  for key in ('physicalFootprintBytes','residentBytes')))):
+                        continue
+                    timestamp = row['timestamp']
+                    instant = dt.datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
+                    if instant.utcoffset() is not None and instant >= cutoff:
+                        return timestamp
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    pass
+                continue
+            stream.seek(offset)
+            remaining = deadline - clock()
+            if process.poll() is not None or remaining <= 0:
+                return None
+            sleep(min(.2, remaining))
+
+
 def stop_child(child, timeout=4):
     if child is None or child.poll() is not None:
         return
