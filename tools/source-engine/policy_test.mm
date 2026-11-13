@@ -24,6 +24,53 @@ static NSDictionary *choose(fastbot_ios::PortableEngine &engine, FBExplorationGu
     }
     return result;
 }
+static void testNavigationTabs(const char *directory) {
+    NSDictionary *(^pageFor)(NSString *, int) = ^NSDictionary *(NSString *selected, int rowY) {
+        NSArray *labels = @[@"Inbox", @"Library", @"Profile"];
+        NSMutableArray *tabs = [NSMutableArray array];
+        for (NSUInteger i = 0; i < labels.count; ++i) {
+            [tabs addObject:@{@"kind":@"button", @"label":labels[i], @"selected":@([labels[i] isEqual:selected]),
+                              @"frame":@[@(i * 130), @762, @125, @48]}];
+        }
+        NSDictionary *bar = @{@"kind":@"other", @"label":@"Navigation", @"frame":@[@0,@761,@390,@83], @"children":tabs};
+        NSDictionary *row = @{@"kind":@"button", @"label":@"Open row", @"frame":@[@10,@(rowY),@200,@48]};
+        return [FBTreeAdapter pageFromSnapshot:@{@"kind":@"application", @"frame":@[@0,@0,@390,@844],
+                                                 @"children":@[row,bar]} bundleID:@"test.navigation"];
+    };
+    NSDictionary *page = pageFor(@"Inbox", 100);
+    NSArray *candidates = page[@"candidates"];
+    NSPredicate *bar = [NSPredicate predicateWithFormat:@"label == %@", @"Navigation"];
+    assert([candidates filteredArrayUsingPredicate:bar].count == 0);
+    NSArray *tabs = [candidates filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"navigationTabID != nil"]];
+    assert(tabs.count == 3);
+    assert([[NSSet setWithArray:[tabs valueForKey:@"navigationTabID"]] count] == 3);
+
+    FBExplorationGuard *guard = [FBExplorationGuard new];
+    [guard observePage:page inputVisible:NO];
+    assert(![guard navigationExclusionsForCandidates:candidates]);
+    for (int i = 0; i < 12; ++i) {
+        [guard recordAction:@{@"act":@"BACK"} executed:YES reason:@""];
+        page = pageFor(@"Inbox", 100 + i * 2);
+        [guard observePage:page inputVisible:NO];
+    }
+    candidates = page[@"candidates"];
+    NSArray *exclusions = [guard navigationExclusionsForCandidates:candidates];
+    assert([exclusions containsObject:@{@"act":@"BACK"}]);
+    fastbot_ios::PortableEngine engine(directory, "test.navigation", 42);
+    NSString *json = [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:exclusions options:0 error:nil]
+                                         encoding:NSUTF8StringEncoding];
+    auto action = nlohmann::json::parse(engine.next([page[@"xml"] UTF8String], [page[@"activityKey"] UTF8String], json.UTF8String));
+    assert(action.at("act") == "CLICK");
+    int left = action.at("pos").at(0);
+    assert(left == 130 || left == 260);
+    // Returning to the same region should favor its remaining unvisited tab.
+    [guard observePage:pageFor(@"Library", 100) inputVisible:NO];
+    [guard observePage:pageFor(@"Inbox", 100) inputVisible:NO];
+    for (int i = 0; i < 12; ++i) [guard recordAction:@{@"act":@"BACK"} executed:YES reason:@""];
+    exclusions = [guard navigationExclusionsForCandidates:candidates];
+    assert(([exclusions containsObject:@{@"act":@"CLICK", @"pos":@[@130,@762,@255,@810]}]));
+    assert((![exclusions containsObject:@{@"act":@"CLICK", @"pos":@[@260,@762,@385,@810]}]));
+}
 int main(int argc,char **argv) { @autoreleasepool {
     assert(argc==2 || argc==3);
     fastbot_ios::PortableEngine engine(argv[1],"test.policy",42);
@@ -236,5 +283,6 @@ int main(int argc,char **argv) { @autoreleasepool {
     assert(entries->size() == 1);
     auto targets = entries->Get(0)->targets();
     assert(targets->size() == 1 && targets->Get(0)->activity()->str() == "B");
+    testNavigationTabs(argv[1]);
     std::cout << "adapter/guard/portable-engine policy integration tests passed\n";
 }return 0;}

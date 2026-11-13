@@ -36,6 +36,12 @@ static NSString *FBKind(XCUIElementType type) {
         return @"key";
     case XCUIElementTypeStatusBar:
         return @"statusBar";
+    case XCUIElementTypeTabBar:
+        return @"tabBar";
+    case XCUIElementTypeTabGroup:
+        return @"tabGroup";
+    case XCUIElementTypeTab:
+        return @"tab";
     case XCUIElementTypeButton:
         return @"button";
     case XCUIElementTypeLink:
@@ -411,7 +417,14 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                         [diagnosticPages addObject:evidenceStem];
                         [diagnosticContexts addObject:diagnosticContext];
                     }
-                    FBAudit(audit,@{@"kind":@"page_observation",@"pageKey":observedKey,@"activityKey":page[@"activityKey"] ?: @"",@"timestamp":checkpoint[@"timestamp"],@"monotonicSeconds":@(CACurrentMediaTime()),@"evidenceStem":evidenceStem,@"evidenceAvailable":@([diagnosticPages containsObject:evidenceStem]),@"classification":business.configured?@"reviewed_business_profile":@"unclassified_context"});
+                    NSString *selectedTab = @"";
+                    for (NSDictionary *candidate in candidates) {
+                        if ([candidate[@"navigationSelected"] boolValue]) {
+                            if (selectedTab.length) { selectedTab = @""; break; }
+                            selectedTab = candidate[@"label"];
+                        }
+                    }
+                    FBAudit(audit,@{@"kind":@"page_observation",@"selectedNavigationTab":selectedTab,@"pageKey":observedKey,@"activityKey":page[@"activityKey"] ?: @"",@"timestamp":checkpoint[@"timestamp"],@"monotonicSeconds":@(CACurrentMediaTime()),@"evidenceStem":evidenceStem,@"evidenceAvailable":@([diagnosticPages containsObject:evidenceStem]),@"classification":business.configured?@"reviewed_business_profile":@"unclassified_context"});
                     NSError *checkpointError = nil;
                     NSData *checkpointData = [NSJSONSerialization dataWithJSONObject:checkpoint options:0 error:&checkpointError];
                     if (!checkpointData || ![checkpointData writeToFile:
@@ -529,10 +542,19 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                 NSError *decisionError = nil;
                 NSMutableArray *exclusions=[[guard selectionExclusionsForCandidates:candidates] mutableCopy];
                 if (policy.readOnly && !reviewedBack) [exclusions addObject:@{@"act":@"BACK"}];
+                NSArray *navigationExclusions = (policy.readOnly || inputVisible) ? nil :
+                    [guard navigationExclusionsForCandidates:candidates];
                 NSDictionary *action = [engine nextActionForXML:lastXML
                                                         pageKey:page[@"activityKey"] ?: page[@"pageKey"]
-                                               excludingActions:exclusions
+                                               excludingActions:navigationExclusions ?: exclusions
                                                           error:&decisionError];
+                if (navigationExclusions && [action[@"act"] isEqual:@"NOP"]) {
+                    navigationExclusions = nil;
+                    action = [engine nextActionForXML:lastXML
+                                             pageKey:page[@"activityKey"] ?: page[@"pageKey"]
+                                    excludingActions:exclusions
+                                               error:&decisionError];
+                }
                 if (!action) {
                     stopReason = @"engine_error";
                     FBAudit(audit, @{
@@ -652,6 +674,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     @"nodeCount" : page[@"nodeCount"] ?: @0,
                     @"elapsedMs" : @((CACurrentMediaTime() - started) * 1000)
                 } mutableCopy];
+                if (navigationExclusions) record[@"navigationPriority"] = @YES;
                 if (targetDiagnostic.count) record[@"targetResolution"]=targetDiagnostic;
                 if (selectedTarget) {
                     record[@"targetLabel"] = selectedTarget[@"label"] ?: @"";

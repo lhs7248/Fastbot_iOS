@@ -96,9 +96,50 @@ static NSString *liveKey(NSDictionary *n, NSString *label) {
     return [NSString stringWithFormat:@"%@|%@|%@|%@", n[@"type"] ?: @0,
             str(n[@"identifier"]), label, n[@"frame"] ?: @[]];
 }
+// Native bars and custom bottom bars expose individual selectable controls.
+static NSDictionary<NSString *, NSDictionary *> *navigationTabs(NSDictionary *node, NSArray *screen) {
+    if (!numbers(screen) || !numbers(node[@"frame"])) return nil;
+    NSArray *frame = node[@"frame"];
+    double width = [screen[2] doubleValue] - [screen[0] doubleValue];
+    double height = [screen[3] doubleValue] - [screen[1] doubleValue];
+    BOOL native = [node[@"kind"] isEqual:@"tabBar"] || [node[@"kind"] isEqual:@"tabGroup"];
+    if (!native && (![node[@"kind"] isEqual:@"other"] || [frame[2] doubleValue] < width * 0.6 ||
+        [frame[1] doubleValue] < [screen[1] doubleValue] + height * 0.8 || [frame[3] doubleValue] > 100)) return nil;
+
+    NSMutableDictionary *labels = [NSMutableDictionary dictionary];
+    NSUInteger selected = 0;
+    double right = -INFINITY;
+    for (NSDictionary *child in node[@"children"]) {
+        if (![child[@"kind"] isEqual:@"button"] && ![child[@"kind"] isEqual:@"tab"]) continue;
+        NSArray *f = child[@"frame"];
+        NSString *label = str(child[@"label"]);
+        if (!numbers(f) || !label.length || labels[label] ||
+            [f[0] doubleValue] < right - 1 || [f[2] doubleValue] <= 0 || [f[3] doubleValue] <= 0 ||
+            [f[1] doubleValue] < [frame[1] doubleValue] - 1 ||
+            [f[1] doubleValue] + [f[3] doubleValue] > [frame[1] doubleValue] + [frame[3] doubleValue] + 1) return nil;
+        right = [f[0] doubleValue] + [f[2] doubleValue];
+        labels[label] = child;
+        if ([child[@"selected"] boolValue]) ++selected;
+    }
+    if (labels.count < 2 || selected != 1) return nil;
+    NSMutableString *group = [NSMutableString stringWithString:@"fastbot:navigation:"];
+    for (NSString *label in [labels.allKeys sortedArrayUsingSelector:@selector(compare:)])
+        [group appendFormat:@"%lu:%@", (unsigned long)label.length, label];
+    BOOL fullyVisible = [frame[0] doubleValue] >= [screen[0] doubleValue] &&
+        [frame[0] doubleValue] + [frame[2] doubleValue] <= [screen[2] doubleValue] &&
+        [frame[1] doubleValue] >= [screen[1] doubleValue] &&
+        [frame[1] doubleValue] + [frame[3] doubleValue] <= [screen[3] doubleValue];
+    NSMutableDictionary *ids = [NSMutableDictionary dictionary];
+    for (NSString *label in labels) {
+        NSString *identity = [NSString stringWithFormat:@"%@/%lu:%@", group, (unsigned long)label.length, label];
+        ids[label] = @{@"id":identity, @"group":group, @"fullyVisible":@(fullyVisible)};
+    }
+    return ids;
+}
+
 static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bundle, NSMutableString *xml,
                  NSMutableString *structure, NSMutableArray *candidates, NSUInteger *count,
-                 BOOL ancestorEnabled, NSMutableDictionary *clickRegions, NSMutableDictionary *liveCounts, BOOL isHeaderBack, BOOL insideWeb, NSMutableSet *scrollRegions) {
+                 BOOL ancestorEnabled, NSMutableDictionary *clickRegions, NSMutableDictionary *liveCounts, BOOL isHeaderBack, BOOL insideWeb, NSMutableSet *scrollRegions, NSDictionary *tab) {
     if (![n isKindOfClass:NSDictionary.class] || [FBTreeAdapter isSystemInputContainer:n])
         return;
     (*count)++;
@@ -108,7 +149,7 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
                    (!n[@"enabled"] || [n[@"enabled"] boolValue]);
     BOOL editable = [@[ @"textField", @"textView", @"secureTextField" ] containsObject:kind];
     BOOL scroll = [@[ @"scrollView", @"table", @"collectionView", @"webView" ] containsObject:kind];
-    BOOL click = editable || [@[ @"button", @"cell", @"link", @"switch" ] containsObject:kind];
+    BOOL click = editable || [@[ @"button", @"tab", @"cell", @"link", @"switch" ] containsObject:kind];
     double l = 0, t = 0, r = 0, b = 0;
     BOOL valid = numbers(n[@"frame"]) && numbers(screen);
     if (valid) {
@@ -127,7 +168,8 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
         b = 0;
     }
     NSString *label = secure ? @"" : str(n[@"label"]);
-    BOOL inferred = !insideWeb && !click && !pageCounter(label) && valid && inferredLabelTarget(kind, label, [n[@"frame"][2] doubleValue],
+    NSDictionary *tabs = enabled && valid && !insideWeb ? navigationTabs(n, screen) : nil;
+    BOOL inferred = !tabs && !insideWeb && !click && !pageCounter(label) && valid && inferredLabelTarget(kind, label, [n[@"frame"][2] doubleValue],
                                                           [n[@"frame"][3] doubleValue],
                                                           [screen[2] doubleValue]-[screen[0] doubleValue]);
     if (valid && (inferred || isHeaderBack) && nativeClickDescendant(n,n[@"frame"])) {
@@ -135,6 +177,12 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
         isHeaderBack = NO;
     }
     click = (click || inferred || isHeaderBack) && enabled && valid;
+    if (tab) {
+        NSArray *frame = n[@"frame"];
+        click = click && l == [frame[0] doubleValue] && t == [frame[1] doubleValue] &&
+                r == [frame[0] doubleValue] + [frame[2] doubleValue] &&
+                b == [frame[1] doubleValue] + [frame[3] doubleValue];
+    }
     NSString *liveIdentity = liveKey(n, label);
     if (enabled && valid)
         liveCounts[liveIdentity] = @([liveCounts[liveIdentity] unsignedIntegerValue] + 1);
@@ -164,12 +212,12 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
              @"<node index=\"%@\" text=\"%@\" resource-id=\"%@\" class=\"%@\" package=\"%@\" "
              @"content-desc=\"%@\" enabled=\"%@\" clickable=\"%@\" scrollable=\"%@\" "
              @"long-clickable=\"false\" selected=\"%@\" password=\"%@\" bounds=\"[%.0f,%.0f][%.0f,%.0f]\">",
-             escape(path), escape(editable ? @"" : label), escape(ident), horizontal ? @"android.widget.HorizontalScrollView" : (n[@"readOnlyClick"] && editable ? @"android.widget.FrameLayout" : klass(kind)), escape(bundle),
+             escape(path), escape(editable ? @"" : label), escape(tab[@"id"] ?: ident), horizontal ? @"android.widget.HorizontalScrollView" : (n[@"readOnlyClick"] && editable ? @"android.widget.FrameLayout" : klass(kind)), escape(bundle),
              escape(label), enabled ? @"true" : @"false", click ? @"true" : @"false",
              scroll ? @"true" : @"false", [n[@"selected"] boolValue] ? @"true" : @"false",
              secure ? @"true" : @"false", l, t, r, b];
-    if (click || scroll)
-        [candidates addObject:@{
+    if (click || scroll) {
+        NSMutableDictionary *candidate = [@{
             @"identifier" : ident,
             @"liveIdentity" : liveIdentity,
             @"recognition" : isHeaderBack ? @"inferred_header_back" : inferred ? (n[@"readOnlyClick"] ? @"reviewed_inferred_label" : @"inferred_label") : @"native_role",
@@ -192,13 +240,22 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
                 ? @[ @"SCROLL_TOP_DOWN", @"SCROLL_BOTTOM_UP", @"SCROLL_LEFT_RIGHT", @"SCROLL_RIGHT_LEFT" ]
                 : @[ @"SCROLL_TOP_DOWN", @"SCROLL_BOTTOM_UP" ],
             @"clickable" : @(click)
-        }];
+        } mutableCopy];
+        if (tab && click && [tab[@"fullyVisible"] boolValue]) {
+            candidate[@"navigationTabID"] = tab[@"id"];
+            candidate[@"navigationGroup"] = tab[@"group"];
+            candidate[@"navigationSelected"] = @([n[@"selected"] boolValue]);
+        }
+        [candidates addObject:candidate];
+    }
     id children = n[@"children"];
     if ([children isKindOfClass:NSArray.class]) {
         NSUInteger i = 0;
-        for (id child in children) {
+        for (NSDictionary *child in children) {
+            NSDictionary *childTab = ([child[@"kind"] isEqual:@"button"] || [child[@"kind"] isEqual:@"tab"]) ?
+                tabs[str(child[@"label"])] : nil;
             walk(child, [path stringByAppendingFormat:@"/%lu", (unsigned long)i++], screen, bundle, xml,
-                 structure, candidates, count, enabled, clickRegions, liveCounts, headerBack(child, children, screen), insideWeb || [kind isEqual:@"webView"], scrollRegions);
+                 structure, candidates, count, enabled, clickRegions, liveCounts, headerBack(child, children, screen), insideWeb || [kind isEqual:@"webView"], scrollRegions, childTab);
         }
     }
     [xml appendString:@"</node>"];
@@ -270,7 +327,7 @@ static void activityHeaders(NSDictionary *node, NSArray *viewport, NSMutableSet 
     }
     NSMutableDictionary *liveCounts = [NSMutableDictionary dictionary];
     walk(snapshot, @"0", screen, str(bundleID), xml, structure, candidates, &count, YES,
-         [NSMutableDictionary dictionary], liveCounts, NO, NO, [NSMutableSet set]);
+         [NSMutableDictionary dictionary], liveCounts, NO, NO, [NSMutableSet set], nil);
     for (NSUInteger i=0; i<candidates.count; i++) {
         NSMutableDictionary *candidate = [candidates[i] mutableCopy];
         candidate[@"liveMatchCount"] = liveCounts[candidate[@"liveIdentity"]] ?: @1;

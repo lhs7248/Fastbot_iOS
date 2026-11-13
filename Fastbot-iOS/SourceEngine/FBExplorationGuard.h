@@ -12,6 +12,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable NSDictionary *)observePage:(NSDictionary *)page inputVisible:(BOOL)inputVisible;
 // Defer effective routes while unattempted allowed actions remain; never reopen blocks.
 - (NSArray<NSDictionary *> *)selectionExclusionsForCandidates:(NSArray<NSDictionary *> *)candidates;
+// Offer unvisited sibling tabs after a bounded number of actions in one region.
+- (nullable NSArray<NSDictionary *> *)navigationExclusionsForCandidates:(NSArray<NSDictionary *> *)candidates;
 - (void)recordAction:(NSDictionary *)action executed:(BOOL)executed reason:(NSString *)reason;
 - (NSArray<NSDictionary *> *)exclusionsForCandidates:(NSArray<NSDictionary *> *)candidates;
 - (BOOL)hasAvailableActionForCandidates:(NSArray *)candidates canGoBack:(BOOL)canGoBack;

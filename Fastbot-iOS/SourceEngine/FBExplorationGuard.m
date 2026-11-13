@@ -94,11 +94,18 @@ static NSString *operationKey(NSDictionary *a) {
 @property(nonatomic, copy) NSString *exhaustionFingerprint;
 @property(nonatomic) NSTimeInterval exhaustionStarted;
 @property(nonatomic) NSUInteger exhaustionChecks;
+@property(nonatomic, copy) NSArray<NSDictionary *> *currentCandidates;
+@property(nonatomic, copy) NSString *selectedNavigationTab;
+@property(nonatomic) NSUInteger navigationActions;
+@property(nonatomic, strong) NSMutableSet<NSString *> *visitedNavigationTabs;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *navigationAttempts;
 @end
 @implementation FBExplorationGuard
 - (instancetype)init {
     if ((self = [super init])) {
         _fingerprint = @"";
+        _visitedNavigationTabs = [NSMutableSet set];
+        _navigationAttempts = [NSMutableDictionary dictionary];
         _blocked = [NSMutableDictionary dictionary];
         _noEffects = [NSMutableDictionary dictionary];
         _transitions = [NSMutableDictionary dictionary];
@@ -176,8 +183,21 @@ static NSString *operationKey(NSDictionary *a) {
             @"identifier":s(c[@"identifier"]), @"label":click?s(c[@"label"]):@"",
             @"frame":@[b[0],b[1],@([b[2] doubleValue]-[b[0] doubleValue]),@([b[3] doubleValue]-[b[1] doubleValue])]}];
     }
-    return [self observeSnapshot:@{@"kind":@"model_context",@"identifier":s(page[@"pageKey"]),
+    NSDictionary *effect = [self observeSnapshot:@{@"kind":@"model_context",@"identifier":s(page[@"pageKey"]),
         @"inputVisible":@(inputVisible),@"children":nodes}];
+    self.currentCandidates = page[@"candidates"] ?: @[];
+    NSString *selectedTab = nil;
+    for (NSDictionary *candidate in self.currentCandidates) {
+        if (![candidate[@"navigationSelected"] boolValue]) continue;
+        if (selectedTab) { selectedTab = nil; break; }
+        selectedTab = candidate[@"navigationTabID"];
+    }
+    if (selectedTab && ![selectedTab isEqual:self.selectedNavigationTab]) {
+        self.selectedNavigationTab = selectedTab;
+        self.navigationActions = 0;
+        [self.visitedNavigationTabs addObject:selectedTab];
+    }
+    return effect;
 }
 - (NSArray *)selectionExclusionsForCandidates:(NSArray *)candidates {
     NSMutableArray *out=[[self exclusionsForCandidates:candidates] mutableCopy];
@@ -192,6 +212,38 @@ static NSString *operationKey(NSDictionary *a) {
         if ([self.effectiveRoutes containsObject:[self keyFor:a fingerprint:self.fingerprint]] && ![out containsObject:a]) [out addObject:a];
     return out;
 }
+- (NSArray<NSDictionary *> *)navigationExclusionsForCandidates:(NSArray<NSDictionary *> *)candidates {
+    const NSUInteger regionActionBudget = 12;
+    if (!self.selectedNavigationTab || self.navigationActions < regionActionBudget) return nil;
+
+    NSDictionary *selected = nil;
+    for (NSDictionary *candidate in candidates) {
+        if (![candidate[@"navigationSelected"] boolValue]) continue;
+        if (selected) return nil;
+        selected = candidate;
+    }
+    NSString *selectedID = selected[@"navigationTabID"];
+    if (![selectedID isEqual:self.selectedNavigationTab]) return nil;
+    NSString *group = selected[@"navigationGroup"];
+    NSArray *blocks = [self exclusionsForCandidates:candidates];
+    NSMutableSet *preferred = [NSMutableSet set];
+    for (NSDictionary *candidate in candidates) {
+        NSString *tab = candidate[@"navigationTabID"];
+        if (!tab || ![candidate[@"navigationGroup"] isEqual:group] || [self.visitedNavigationTabs containsObject:tab] ||
+            [self.navigationAttempts[tab] unsignedIntegerValue] >= 2) continue;
+        NSDictionary *click = operation(@{@"act":@"CLICK", @"pos":candidate[@"bounds"]});
+        if (click && ![blocks containsObject:click]) [preferred addObject:click];
+    }
+    if (!preferred.count) return nil;
+
+    NSMutableOrderedSet *excluded = [NSMutableOrderedSet orderedSetWithArray:blocks];
+    for (NSDictionary *action in [self availableOperations:candidates]) {
+        if (![preferred containsObject:action]) [excluded addObject:action];
+    }
+    [excluded addObject:@{@"act":@"BACK"}];
+    return excluded.array;
+}
+
 - (NSString *)exhaustionContextForCandidates:(NSArray *)candidates canGoBack:(BOOL)canGoBack {
     NSMutableSet *keys=[NSMutableSet set];
     for (NSDictionary *action in [self availableOperations:candidates]) [keys addObject:operationKey(action)];
@@ -224,6 +276,16 @@ static NSString *operationKey(NSDictionary *a) {
     NSDictionary *a = operation(action);
     if (!a)
         return;
+    if (self.selectedNavigationTab) ++self.navigationActions;
+    if ([a[@"act"] isEqual:@"CLICK"]) {
+        for (NSDictionary *candidate in self.currentCandidates) {
+            NSString *tab = candidate[@"navigationTabID"];
+            if (tab && ![self.visitedNavigationTabs containsObject:tab] &&
+                [operation(@{@"act":@"CLICK", @"pos":candidate[@"bounds"]}) isEqual:a]) {
+                self.navigationAttempts[tab] = @([self.navigationAttempts[tab] unsignedIntegerValue] + 1);
+            }
+        }
+    }
     NSString *pair = [self keyFor:a fingerprint:self.fingerprint];
     if (executed) {
         [self.transientRejections removeObjectForKey:pair];
