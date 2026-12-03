@@ -93,6 +93,27 @@ int main(void) {
         [editorExit observePage:editor inputVisible:NO];
         NSArray *editorMask=[editorExit regionExclusionsForPage:editor atTime:76];
         NSCAssert(editorMask && [editorMask containsObject:back] && ![editorMask containsObject:click(qualified)] && [editorMask containsObject:click(first)], @"prefer title-qualified native header over ineffective edge gesture");
+        FBExplorationGuard *stall=[FBExplorationGuard new];
+        [stall observePage:home inputVisible:NO]; [stall regionExclusionsForPage:home atTime:0];
+        NSArray *staleRows=@[button(@"A",120),button(@"B",140),button(@"C",160),button(@"D",180)];
+        NSDictionary *stalePage=@{@"pageKey":@"stalled",@"activityKey":@"stalled",@"candidates":staleRows};
+        [stall observePage:stalePage inputVisible:NO]; [stall regionExclusionsForPage:stalePage atTime:1];
+        for(NSUInteger i=0;i<staleRows.count;i++) {
+            [stall recordAction:click(staleRows[i]) executed:YES reason:@""];
+            [stall observePage:stalePage inputVisible:NO];
+            NSArray *mask=[stall regionExclusionsForPage:stalePage atTime:3+2*i];
+            if(i<3) NSCAssert(!mask,@"a few unchanged actions must not terminate a fresh region");
+            else NSCAssert(mask && [stall.regionDecision isEqual:@"cycle"],@"four confirmed no-change actions trigger early regional exit");
+        }
+        FBExplorationGuard *interruptedStall=[FBExplorationGuard new];
+        [interruptedStall observePage:home inputVisible:NO]; [interruptedStall regionExclusionsForPage:home atTime:0];
+        [interruptedStall observePage:stalePage inputVisible:NO]; [interruptedStall regionExclusionsForPage:stalePage atTime:1];
+        for(NSUInteger i=0;i<staleRows.count;i++) {
+            if(i==2) [interruptedStall recordAction:click(staleRows[i]) executed:NO reason:@"no_hittable_target"];
+            [interruptedStall recordAction:click(staleRows[i]) executed:YES reason:@""];
+            [interruptedStall observePage:stalePage inputVisible:NO];
+            NSCAssert(![interruptedStall regionExclusionsForPage:stalePage atTime:3+2*i],@"rejected action splits verified no-change streak");
+        }
         FBExplorationGuard *keyboardExit = [FBExplorationGuard new];
         [keyboardExit observePage:home inputVisible:NO];
         [keyboardExit regionExclusionsForPage:home atTime:0];

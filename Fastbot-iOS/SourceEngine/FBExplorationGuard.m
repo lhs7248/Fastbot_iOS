@@ -104,6 +104,7 @@ static NSString *operationKey(NSDictionary *a) {
 @property(nonatomic,copy) NSString *lastKeyboardExitScene;
 @property(nonatomic, strong) NSMutableSet *exitSources;
 @property(nonatomic) BOOL leavingRegion, rootVisible, actionExecuted;
+@property(nonatomic) NSUInteger regionalNoEffectStreak;
 @property(nonatomic, strong) NSMutableSet *regionScenes;
 @property(nonatomic, strong) NSMutableArray *sceneHistory;
 @property(nonatomic, strong) NSMutableArray<NSDictionary *> *parentRoutes;
@@ -180,6 +181,7 @@ static NSString *operationKey(NSDictionary *a) {
     }
     BOOL block = NO;
     if (changed) {
+        self.regionalNoEffectStreak=0;
         [self.noEffects removeObjectForKey:pair];
         self.progressCount++;
         [self.effectiveRoutes addObject:pair];
@@ -188,6 +190,7 @@ static NSString *operationKey(NSDictionary *a) {
         self.transitions[transition] = @(count);
         block = count >= 2;
     } else {
+        if(self.regionScenes) ++self.regionalNoEffectStreak;
         self.noEffectCount++;
         NSUInteger count = [self.noEffects[pair] unsignedIntegerValue] + 1;
         self.noEffects[pair] = @(count);
@@ -491,6 +494,7 @@ static NSString *sceneKey(NSDictionary *page) {
     self.regionStart = self.lastNovelty = now;
     self.regionScenes = [NSMutableSet set];
     self.sceneHistory = [NSMutableArray array];
+    self.regionalNoEffectStreak=0;
     self.leavingRegion = NO;
     self.exitAttempts = 0;
     self.rootEntry = nil;
@@ -501,7 +505,8 @@ static NSString *sceneKey(NSDictionary *page) {
     return self.regionScenes && now >= self.nextExitRetry &&
         (self.leavingRegion || now-self.regionStart >= 75 ||
          (now-self.regionStart >= 45 && now-self.lastNovelty >= 15) ||
-         (now-self.lastNovelty >= 15 && [self repeatingScenes]));
+         (now-self.lastNovelty >= 15 && [self repeatingScenes]) ||
+         (now-self.lastNovelty >= 5 && self.regionalNoEffectStreak >= 4));
 }
 - (BOOL)keyboardRegionNeedsExitAtTime:(NSTimeInterval)now {
     // Keyboard-obscured controls can require several bounded lookup attempts.
@@ -593,7 +598,11 @@ static NSString *sceneKey(NSDictionary *page) {
     }
     self.actionExecuted = NO;
     NSTimeInterval age = now - self.regionStart, stale = now - self.lastNovelty;
-    BOOL cycle = stale >= 15 && [self repeatingScenes];
+    // Four consecutively executed actions with verified unchanged observations
+    // are stronger evidence than repeated scene identities alone. Never count
+    // rejected, interrupted, or successful navigation actions in this streak.
+    BOOL cycle = (stale >= 15 && [self repeatingScenes]) ||
+        (stale >= 5 && self.regionalNoEffectStreak >= 4);
     if (!self.leavingRegion && now >= self.nextExitRetry && (cycle || age >= 75 || (age >= 45 && stale >= 15))) {
         self.leavingRegion = YES;
         self.exitStarted = now;
@@ -764,6 +773,7 @@ static NSString *sceneKey(NSDictionary *page) {
     return ++self.exhaustionChecks >= 3 && time - self.exhaustionStarted >= 2;
 }
 - (void)recordAction:(NSDictionary *)action executed:(BOOL)executed reason:(NSString *)reason {
+    if (!executed || self.pending) self.regionalNoEffectStreak=0;
     self.pending = nil;
     self.actionExecuted = executed;
     self.scrollContinuation=nil;
@@ -904,6 +914,7 @@ static NSString *sceneKey(NSDictionary *page) {
     self.protectingArrival = NO;
     self.regionScenes = nil;
     self.actionExecuted = NO;
+    self.regionalNoEffectStreak=0;
     self.leavingRegion = NO;
     self.awaitingParent = nil;
     [self.parentRoutes removeAllObjects];
