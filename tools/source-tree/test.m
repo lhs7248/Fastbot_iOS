@@ -58,6 +58,23 @@ int main(void) { @autoreleasepool {
  check([rp[@"xml"] componentsSeparatedByString:@"clickable=\"true\""].count==4,@"duplicates are not independently clickable in engine XML");
  NSDictionary *keyboardPage=[FBTreeAdapter pageFromSnapshot:node(@"other",@[@0,@0,@390,@844],@{@"children":@[node(@"keyboard",@[@0,@500,@390,@344],@{@"children":@[node(@"other",@[@10,@520,@30,@30],@{@"label":@"delete"}),node(@"button",@[@50,@520,@30,@30],@{@"label":@"emoji"})]})]}) bundleID:@"app"];
  check([keyboardPage[@"candidates"] count]==0,@"keyboard descendants must not become app exploration targets");
+ NSDictionary *offscreenCell=node(@"cell",@[@0,@900,@390,@48],@{@"label":@"record",@"children":@[
+     node(@"staticText",@[@0,@204,@60,@18],@{@"label":@"record"}),
+     node(@"button",@[@0,@204,@44,@44],@{@"label":@"expand"})]});
+ NSDictionary *offscreenPage=[FBTreeAdapter pageFromSnapshot:node(@"other",@[@0,@0,@390,@844],@{@"children":@[
+     node(@"table",@[@0,@200,@390,@600],@{@"children":@[offscreenCell,
+         node(@"cell",@[@0,@810,@390,@30],@{@"label":@"under footer",@"children":@[
+             node(@"button",@[@0,@204,@44,@44],@{@"label":@"expand"})]})]})]}) bundleID:@"app"];
+ check([offscreenPage[@"candidates"] count]==1,@"offscreen native cell descendants must not produce phantom visible targets; table scroll remains");
+ NSString *denseReplay=NSProcessInfo.processInfo.environment[@"FASTBOT_DENSE_REPLAY"];
+ if (denseReplay.length) {
+     NSData *data=[NSData dataWithContentsOfFile:denseReplay];
+     NSDictionary *archived=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+     NSDictionary *replayed=[FBTreeAdapter pageFromSnapshot:archived[@"snapshot"] bundleID:@"replay"];
+     NSUInteger count=[replayed[@"candidates"] count];
+     check([archived[@"nodeCount"] unsignedIntegerValue]>500 && count>10 && count<100,@"dense archived list exposes only real viewport targets");
+     NSLog(@"dense archived replay: %lu candidates from %@ nodes",(unsigned long)count,archived[@"nodeCount"]);
+ }
  NSDictionary *systemHost=node(@"other",@[@0,@476,@390,@368],@{@"children":@[
  node(@"other",@[@0,@476,@390,@368],@{@"identifier":@"inputView",@"children":@[node(@"cell",@[@10,@600,@40,@40],@{@"label":@"⌚️"})]}),
  node(@"other",@[@0,@476,@390,@77],@{@"identifier":@"SystemInputAssistantView",@"children":@[node(@"cell",@[@10,@508,@40,@45],@{@"label":@"是, 还是的是"})]})]});

@@ -336,8 +336,19 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
             NSString *shape = nativeList ? recordRowShape(child,n) : nil;
             NSString *family = shape && [rowCounts[shape] unsignedIntegerValue]>=3 ?
                 token([NSString stringWithFormat:@"%@/%@/%@",kind,path,shape]) : nil;
+            // XCTest can expose an offscreen native row with descendants whose
+            // stale frames all collapse into the visible top-left of the list.
+            // Require the real row to intersect the list viewport before any
+            // of its descendants can be offered as live actions.
+            BOOL childEnabled = enabled;
+            if (nativeList && [child[@"kind"] isEqual:@"cell"] && numbers(child[@"frame"])) {
+                NSArray *f = child[@"frame"];
+                double x=[f[0] doubleValue], y=[f[1] doubleValue];
+                childEnabled = childEnabled && valid && [f[2] doubleValue]>0 && [f[3] doubleValue]>0 &&
+                    fmin(x+[f[2] doubleValue],r)>fmax(x,l) && fmin(y+[f[3] doubleValue],b)>fmax(y,t);
+            }
             walk(child, [path stringByAppendingFormat:@"/%lu", (unsigned long)i++], screen, bundle, xml,
-                 structure, candidates, count, enabled, clickRegions, liveCounts, headerBack(child, children, screen), insideWeb || [kind isEqual:@"webView"], scrollRegions, childTab, family);
+                 structure, candidates, count, childEnabled, clickRegions, liveCounts, headerBack(child, children, screen), insideWeb || [kind isEqual:@"webView"], scrollRegions, childTab, family);
         }
     }
     [xml appendString:@"</node>"];
