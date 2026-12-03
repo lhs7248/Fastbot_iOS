@@ -366,6 +366,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
     NSMutableSet *diagnosticPages = [NSMutableSet set];
     NSMutableSet *diagnosticContexts = [NSMutableSet set];
     NSMutableSet *densityEvidenceBuckets = [NSMutableSet set];
+    NSMutableSet *exitFailureEvidencePages = [NSMutableSet set];
     NSTimeInterval duration = minutes * 60;
     double remainingSeconds = [env[@"FASTBOT_SECONDS"] doubleValue];
     if ([strategy isEqual:@"adaptive"] && remainingSeconds > 0 && remainingSeconds < duration)
@@ -739,6 +740,22 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                         [graph settleRegionAt:CACurrentMediaTime() loop:[guard.regionDecision isEqual:@"cycle"]];
                     FBAudit(audit, @{@"kind":@"region_decision", @"reason":guard.regionDecision,
                         @"step":@(guard.exitAttempts), @"scene":guard.regionScene, @"pageKey":page[@"pageKey"], @"hasExit":@(regionExit != nil)});
+                    NSString *failurePage=page[@"pageKey"];
+                    if (FBShouldCaptureExitFailure(guard.regionDecision,exitFailureEvidencePages.count,
+                                                   [exitFailureEvidencePages containsObject:failurePage])) {
+                        NSString *stem=[@"observed-exit-failure-" stringByAppendingString:failurePage];
+                        NSDictionary *evidence=@{@"pageKey":failurePage,@"nodeCount":page[@"nodeCount"],@"xml":page[@"xml"],
+                            @"fingerprint":guard.fingerprint,@"snapshot":normalized,@"timestamp":[[NSISO8601DateFormatter new] stringFromDate:NSDate.date]};
+                        NSError *writeError=nil;
+                        NSData *treeData=[NSJSONSerialization dataWithJSONObject:evidence options:0 error:&writeError];
+                        NSData *imageData=app.screenshot.PNGRepresentation;
+                        if (!treeData || !imageData || ![treeData writeToFile:[directory stringByAppendingPathComponent:[stem stringByAppendingString:@".json"]] options:NSDataWritingAtomic error:&writeError] ||
+                            ![imageData writeToFile:[directory stringByAppendingPathComponent:[stem stringByAppendingString:@".png"]] options:NSDataWritingAtomic error:&writeError]) {
+                            stopReason=@"evidence_write_failed"; runError=writeError ?: FBError(@"Cannot preserve failed exit evidence"); break;
+                        }
+                        [exitFailureEvidencePages addObject:failurePage];
+                        FBAudit(audit,@{@"kind":@"exit_failure_evidence",@"reason":guard.regionDecision,@"pageKey":failurePage,@"evidenceStem":stem});
+                    }
                 }
                 if (regionExit) selectionExhausted = NO;
                 // Once the final-observation reserve begins, neither recovery
