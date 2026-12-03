@@ -17,11 +17,14 @@ static inline BOOL FBMayResumeTargetInterruption(NSException *exception, BOOL ma
 
 static inline BOOL FBIsRecoverableActionIssue(NSString *summary, NSString *details) {
     NSString *operation = summary.lowercaseString;
+    NSString *decoration = @"ui automation failure: ";
+    if ([operation hasPrefix:decoration]) operation = [operation substringFromIndex:decoration.length];
     if (![operation hasPrefix:@"failed to "]) return NO;
     NSArray<NSString *> *targetOperations = @[@"determine hittability", @"tap ", @"long press ",
                                               @"press ", @"swipe ", @"find ", @"resolve ",
                                               @"type text"];
-    BOOL targetOperation = [operation hasPrefix:@"failed to no matches found for elements matching predicate"];
+    BOOL targetOperation = [operation hasPrefix:@"failed to no matches found for elements matching predicate"] ||
+        [operation hasPrefix:@"failed to get matching snapshot: no matches found for elements matching predicate"];
     for (NSString *verb in targetOperations) {
         if ([operation hasPrefix:[@"failed to " stringByAppendingString:verb]]) {
             targetOperation = YES;

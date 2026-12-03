@@ -14,6 +14,11 @@ int main(int argc, const char **argv) {
         NSCAssert(FBOutcomeReserve(20, YES) == 8, @"existing reviewed business policy is unchanged");
         NSCAssert(FBIsRecoverableActionIssue(@"Failed to no matches found for Elements matching predicate 'identifier == x'", @""), @"stale course");
         NSCAssert(FBIsRecoverableActionIssue(@"Failed to tap StaticText: No matches found", @""), @"stale text");
+        NSString *missingSnapshot = @"Failed to get matching snapshot: No matches found for Elements matching predicate 'identifier == x'";
+        NSCAssert(FBIsRecoverableActionIssue(missingSnapshot,@""), @"stale matching snapshot");
+        NSCAssert(FBIsRecoverableActionIssue([@"UI Automation Failure: " stringByAppendingString:missingSnapshot],@""), @"decorated stale matching snapshot");
+        NSCAssert(!FBIsRecoverableActionIssue(missingSnapshot,@"Application crashed"), @"snapshot failure with crash is fatal");
+        NSCAssert(!FBIsRecoverableActionIssue(@"Failed to get matching snapshot: hierarchy unavailable",@""), @"unrelated snapshot errors remain fatal");
         NSCAssert(!FBIsRecoverableActionIssue(@"Failed to tap: no matches found", @"Application crashed"), @"fatal issue");
         NSCAssert(!FBIsRecoverableActionIssue(@"Failed to launch", @"no matches found"), @"unrelated operation");
         NSString *failure = @"Failed to determine hittability of Processing assets... StaticText: Activation point invalid and no suggested hit points based on element frame";
