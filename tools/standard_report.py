@@ -241,7 +241,8 @@ def render(root,platform,run,summary=None,rows=None):
         page+='<h2>探索收益与分段验收</h2>'
         if ledger:
             page+='<p>累计有效 '+formatted(ledger.get('effectiveSeconds'),' 秒',2)+' / '+formatted(ledger.get('requestedSeconds'),' 秒')+' · 故障段 '+str(sum(bool(x.get('crash')) for x in ledger.get('segments',[])))+'。续跑保留原有故障，以下覆盖仅对应当前段。</p>'
-        page+='<p>确认 Tab '+formatted(metrics.get('confirmedTabs'))+' · 可比粗粒度场景 '+formatted(metrics.get('coarseScenes'))+' · 已达入口 '+formatted(graph.get('reached'))+' / '+formatted(graph.get('entries'))+' · 循环动作 '+formatted(metrics.get('loops'))+' / '+formatted(metrics.get('executed'))+'</p>'
+        page+='<p>确认 Tab '+formatted(metrics.get('confirmedTabs'))+' · 可比粗粒度场景 '+formatted(metrics.get('coarseScenes'))+' · 已确认模块锚点 '+formatted(graph.get('moduleAnchors'))+' · 已达入口 '+formatted(graph.get('reached'))+' / '+formatted(graph.get('entries'))+' · 循环动作 '+formatted(metrics.get('loops'))+' / '+formatted(metrics.get('executed'))+'</p>'
+        page+='<p class="note">模块锚点仅计入从确认选中的 Tab 根页点击、确认进入不同稳定标题页面的记录；该口径无法代表全部业务模块。</p>'
         details={'metrics':metrics,'segments':ledger,'retest':read(root/'retest-evidence.json',{})}
         page+='<details><summary>覆盖曲线、退出、分段证据与复测</summary><pre>'+esc(json.dumps(details,ensure_ascii=False,indent=2))+'</pre></details>'
     if platform=='ios' and run.get('collection'):

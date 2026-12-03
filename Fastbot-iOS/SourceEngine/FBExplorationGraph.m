@@ -23,6 +23,8 @@ static void increment(NSMutableDictionary *row, NSString *key) {
 @property(nonatomic, strong) NSMutableDictionary *entries, *edges, *regions, *instances, *visible, *totals;
 @property(nonatomic, strong) NSDictionary *pending, *recommendation, *history;
 @property(nonatomic, strong) NSMutableSet *scenes, *tabs, *arrivals, *windows;
+@property(nonatomic, strong) NSMutableSet *moduleAnchors;
+@property(nonatomic, copy) NSString *headerToken;
 @property(nonatomic) NSUInteger sequence, deviations, visits, actions, loops, windowIndex, flatWindows;
 @property(nonatomic) double now, started, since, gain, suspendedUntil, retestSeconds;
 @property(nonatomic, strong) NSMutableSet *allOperations, *confirmedScenes;
@@ -44,6 +46,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
         _scenes = [NSMutableSet set];
         _arrivals = [NSMutableSet set];
         _tabs = [NSMutableSet set];
+        _moduleAnchors = [NSMutableSet set];
         _totals = [NSMutableDictionary dictionary];
         _windows = [NSMutableSet set];
         _confirmedScenes = [NSMutableSet set];
@@ -72,6 +75,16 @@ static void increment(NSMutableDictionary *row, NSString *key) {
     [self.recent removeAllObjects];
     self.expected = nil;
     self.recommendation = nil;
+}
+- (void)resetContextAt:(double)time {
+    [self invalidate];
+    [self settleRegionAt:time loop:NO];
+    self.region = nil;
+    self.scene = nil;
+    self.headerToken = nil;
+    self.visible = nil;
+    self.allOperations = nil;
+    self.since = time;
 }
 - (void)settleRegionAt:(double)time loop:(BOOL)loop {
     if (!self.region) return;
@@ -143,6 +156,11 @@ static void increment(NSMutableDictionary *row, NSString *key) {
         return;
     }
     self.confirmedEntry = key;
+    if (!tab && [entry[@"root"] boolValue] && !entry[@"tab"] &&
+        [entry[@"act"] isEqual:@"CLICK"] && self.headerToken.length &&
+        ![entry[@"sourceHeader"] isEqual:self.headerToken] && self.moduleAnchors.count < 1024) {
+        [self.moduleAnchors addObject:[NSString stringWithFormat:@"%@/%@",entry[@"area"],self.headerToken]];
+    }
     NSString *edgeID = [key stringByAppendingFormat:@">%@",self.scene];
     NSMutableDictionary *edge = self.edges[edgeID];
     if (!edge) {
@@ -210,6 +228,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
         if (!self.regions[area]) { self.regions[area] = [NSMutableDictionary dictionary]; self.gain += 8; }
     }
     if (tab) [self.arrivals addObject:tab];
+    self.headerToken = page[@"headerToken"] ?: @"";
     self.scene = [area stringByAppendingFormat:@"/%@",page[@"structureToken"]];
     if (![self.scenes containsObject:self.scene] && self.scenes.count < 1024) {
         [self.scenes addObject:self.scene];
@@ -247,6 +266,8 @@ static void increment(NSMutableDictionary *row, NSString *key) {
                 if (![blocked containsObject:op]) ++added;
             }
             entry[@"last"] = @(now);
+            entry[@"root"] = @(tab != nil);
+            entry[@"sourceHeader"] = self.headerToken;
             entry[@"blocked"] = @([blocked containsObject:op]);
             self.visible[key] = op;
         }
@@ -270,6 +291,10 @@ static void increment(NSMutableDictionary *row, NSString *key) {
 }
 - (void)record:(NSDictionary *)action executed:(BOOL)executed reason:(NSString *)reason time:(double)time planned:(BOOL)planned {
     if (self.pending) [self invalidate];
+    if ([@[@"ACTIVATE",@"START",@"RESTART"] containsObject:action[@"act"] ?: @""]) {
+        if (executed) [self resetContextAt:time];
+        return;
+    }
     self.now = time;
     if (executed) {
         self.actions++;
@@ -429,7 +454,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
     return @{@"scenes":@(self.scenes.count), @"edges":@(self.edges.count), @"entries":@(discovered),
              @"reached":@(reached), @"untried":@(untried), @"onlyRejected":@(rejected),
              @"unconfirmed":@(unresolved), @"outcomes":self.totals, @"phase":self.phase,
-             @"tabs":@(self.tabs.count), @"reachedTabs":@(self.arrivals.count)};
+             @"tabs":@(self.tabs.count), @"reachedTabs":@(self.arrivals.count), @"moduleAnchors":@(self.moduleAnchors.count)};
 }
 - (NSDictionary *)memory {
     NSMutableSet *verified = [NSMutableSet set];

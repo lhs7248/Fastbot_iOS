@@ -170,7 +170,7 @@ def measure(directory, summary):
     unknown = max(0, executed-effects)
     loops = sum(len(loop_indices(seq)) for seq in sequences)
     results = action_results(rows(Path(directory)/'exploration/exploration.jsonl'))
-    coverage = dict(region=len(tabs) if tabs else None, module=None,
+    coverage = dict(region=len(tabs) if tabs else None, module=(graph or {}).get('moduleAnchors'),
                     scene=len(structures) if structures else None,
                     transition=results['confirmedTransitions'], instance=len(instances) if instances else None)
     return dict(effectiveSeconds=elapsed, executed=executed, rejected=rejected, noEffect=unchanged,

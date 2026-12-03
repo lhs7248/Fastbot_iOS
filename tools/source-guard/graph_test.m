@@ -28,6 +28,28 @@ int main(void) {
         NSCAssert(![one[@"instanceToken"] isEqual:two[@"instanceToken"]], @"instances must differ");
         NSCAssert(![one[@"structureToken"] isEqual:page(@"Items 1",@"A",@"edit")[@"structureToken"]], @"different exits");
         NSCAssert(![one[@"structureToken"] isEqual:page(@"Reports",@"A",@"next")[@"structureToken"]], @"different headers");
+        FBExplorationGraph *modules = [[FBExplorationGraph alloc] initWithPolicy:@"shadow" history:nil];
+        NSMutableDictionary *moduleRoot = [root(@"a",NO) mutableCopy];
+        NSDictionary *moduleEntry = @{@"entryToken":@"module",@"clickable":@YES,
+            @"bounds":@[@120,@500,@160,@540],@"originalBounds":@[@120,@500,@160,@540]};
+        moduleRoot[@"candidates"] = [moduleRoot[@"candidates"] arrayByAddingObject:moduleEntry];
+        [modules observe:moduleRoot blocked:@[] time:0];
+        [modules record:click(120) executed:NO reason:@"rejected" time:1 planned:NO];
+        [modules observe:one blocked:@[] time:2];
+        NSCAssert([modules.summary[@"moduleAnchors"] isEqual:@0], @"rejection cannot add a module");
+        [modules observe:moduleRoot blocked:@[] time:3];
+        [modules record:click(120) executed:YES reason:@"" time:4 planned:NO];
+        [modules observe:one blocked:@[] time:5];
+        NSCAssert([modules.summary[@"moduleAnchors"] isEqual:@1], @"confirmed root to distinct header");
+        [modules observe:moduleRoot blocked:@[] time:6];
+        [modules record:click(120) executed:YES reason:@"" time:7 planned:NO];
+        [modules observe:two blocked:@[] time:8];
+        NSCAssert([modules.summary[@"moduleAnchors"] isEqual:@1], @"different instances must not inflate module anchors");
+        [modules observe:moduleRoot blocked:@[] time:9];
+        [modules record:@{@"act":@"RESTART"} executed:YES reason:@"" time:10 planned:NO];
+        NSDictionary *afterRestart = [modules observe:one blocked:@[] time:11];
+        NSCAssert(![afterRestart[@"region"] isEqual:@"a"], @"restart cannot automatically inherit the previous region");
+        NSCAssert(![afterRestart[@"confirmedEntry"] length], @"restart cannot form a business edge");
         FBExplorationGraph *scrollGraph = [[FBExplorationGraph alloc] initWithPolicy:@"shadow" history:nil];
         NSMutableDictionary *list = [root(@"a",NO) mutableCopy];
         NSDictionary *scroll = @{@"entryToken":@"list",@"scrollable":@YES,@"scrollDirections":@[@"SCROLL_TOP_DOWN"],

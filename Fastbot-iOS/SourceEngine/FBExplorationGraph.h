@@ -11,6 +11,7 @@
          time:(double)time planned:(BOOL)planned;
 - (void)updateRetestHints:(NSArray *)entries;
 - (void)invalidate;
+- (void)resetContextAt:(double)time;
 - (NSArray *)maskForPlanWithAllowedExclusions:(NSArray *)excluded;
 - (void)settleRegionAt:(double)time loop:(BOOL)loop;
 @end

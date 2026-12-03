@@ -1,6 +1,9 @@
 import unittest
+import json
+import tempfile
+from pathlib import Path
 
-from exploration_metrics import action_results
+from exploration_metrics import action_results, measure
 from exploration_compare import compare
 
 
@@ -37,6 +40,16 @@ class ActionResultsTests(unittest.TestCase):
         result = action_results([dict(kind='action', executed=True, act='CLICK')])
         self.assertIsNone(result['confirmedTransitions'])
         self.assertEqual(result['outcomes'], {'UNKNOWN': 1})
+
+    def test_module_anchors_only_reported_with_graph_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory/'exploration').mkdir()
+            path = directory/'exploration/exploration.jsonl'
+            path.write_text(json.dumps(dict(kind='graph_summary',graph={'moduleAnchors':2})))
+            self.assertEqual(measure(directory,{})['coverage']['module'],2)
+            path.write_text(json.dumps(dict(kind='graph_summary',graph={})))
+            self.assertIsNone(measure(directory,{})['coverage']['module'])
 
 
 if __name__ == '__main__':

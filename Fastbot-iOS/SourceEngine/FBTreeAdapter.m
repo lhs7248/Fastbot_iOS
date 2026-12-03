@@ -413,6 +413,7 @@ static void selectedTabs(NSDictionary *node, NSArray *viewport, NSMutableSet *ta
     NSDictionary *identity = projection(activityKey, candidates);
     return @{
         @"structureToken":identity[@"structureToken"], @"instanceToken":identity[@"instanceToken"],
+        @"headerToken":headers.count == 1 ? token(normalizedValue(headers.anyObject)) : @"",
         @"activityKey":activityKey,
         @"xml" : xml,
         @"pageKey" : [NSString stringWithFormat:@"ios-source-%016llx", (unsigned long long)hash],

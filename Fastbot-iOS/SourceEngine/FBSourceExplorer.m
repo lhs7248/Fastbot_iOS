@@ -462,7 +462,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                 attemptedDismiss = NO;
                 XCUIApplicationState appState = app.state;
                 if (appState != XCUIApplicationStateRunningForeground) {
-                    [graph invalidate];
+                    [graph resetContextAt:CACurrentMediaTime()];
                     if (preserveProcess) {
                         stopReason = @"preserved_process_unavailable";
                         FBAudit(audit, @{@"kind": @"preserved_process_state", @"applicationState": @(appState)});
@@ -718,7 +718,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     });
                     NSLog(@"SOURCE_RECOVERY attempt=%lu reason=no_available_action",
                           (unsigned long)recoveries);
-                    [graph invalidate];
+                    [graph resetContextAt:CACurrentMediaTime()];
                     [guard clearPending];
                     [business invalidatePending];finalSnapshotAvailable=NO;
                     if(!FBCheckDispatch(business,CACurrentMediaTime(),&stopReason,&runError,audit))break;
