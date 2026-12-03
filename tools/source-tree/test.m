@@ -116,6 +116,14 @@ int main(void) { @autoreleasepool {
      ++sheetExits; check([c[@"bounds"][1] intValue]==102 && [c[@"bounds"][0] intValue]==336,@"sheet dismissal must align with own title");
  }
  check(sheetExits==1,@"right-hand sheet dismissal is recognized without business names");
+ NSDictionary *unlabelled=node(@"other",@[@0,@190,@390,@654],@{@"children":@[
+     node(@"staticText",@[@155,@211,@80,@27],@{@"label":@"选择项目"}),
+     node(@"other",@[@360,@216,@17,@17],@{@"nativePath":@[@1,@1]}),
+     node(@"other",@[@360,@300,@17,@17],nil)]});
+ NSDictionary *visualSheet=[FBTreeAdapter pageFromSnapshot:node(@"other",@[@0,@0,@390,@844],@{@"children":@[header,unlabelled]}) bundleID:@"app"];
+ NSArray *hints=visualSheet[@"sheetDismissHints"];
+ check(hints.count==1 && [hints[0][@"bounds"] isEqual:@[@360,@216,@377,@233]],@"unlabelled sheet header has one structural visual hint");
+ for(NSDictionary *c in visualSheet[@"candidates"])check(![c[@"bounds"] isEqual:hints[0][@"bounds"]],@"unconfirmed close glyph is never a model target");
  check([back[@"nativePath"] isEqual:@[@0,@0]],@"live ordinal path preserved for unlabeled target");
  NSDictionary *nestedWeb=node(@"webView",@[@0,@87,@390,@723],@{@"type":@58,@"children":@[node(@"webView",@[@0,@87,@390,@723],@{@"type":@58,@"children":@[node(@"staticText",@[@16,@181,@77,@19],@{@"label":@"生效日期："})]})]});
  NSDictionary *wp=[FBTreeAdapter pageFromSnapshot:node(@"other",@[@0,@0,@390,@844],@{@"children":@[nestedWeb]}) bundleID:@"app"];

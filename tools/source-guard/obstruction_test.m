@@ -15,6 +15,33 @@ int main(int argc, const char **argv) {
         NSCAssert(FBDensityEvidenceBucket(500)==2 && FBDensityEvidenceBucket(800)==2, @"one separate high density bucket");
         NSCAssert(FBShouldCaptureExitFailure(@"exit_loop",0,NO) && FBShouldCaptureExitFailure(@"exit_unavailable",3,NO), @"failed exits have independent evidence slots");
         NSCAssert(!FBShouldCaptureExitFailure(@"cycle",0,NO) && !FBShouldCaptureExitFailure(@"exit_limit",4,NO) && !FBShouldCaptureExitFailure(@"exit_loop",0,YES), @"failure evidence is bounded and deduplicated");
+        CGColorSpaceRef glyphGray=CGColorSpaceCreateDeviceGray();
+        for(int shape=0;shape<3;shape++) {
+            unsigned char glyph[25][25];memset(glyph,245,sizeof(glyph));
+            for(int i=2;i<23;i++)for(int j=2;j<23;j++) {
+                if((shape==0&&(abs(i-j)<=1||abs(i+j-24)<=1)) || (shape==1&&(abs(i-12)<=1||abs(j-12)<=1)) || (shape==2&&abs(i-j)<=1))glyph[i][j]=40;
+            }
+            CGContextRef ctx=CGBitmapContextCreate(glyph,25,25,8,25,glyphGray,(CGBitmapInfo)kCGImageAlphaNone);
+            CGImageRef image=CGBitmapContextCreateImage(ctx);
+            NSCAssert(FBHasVisualCloseGlyph(image,CGRectMake(0,0,25,25),@[@0,@0,@25,@25])==(shape==0),@"only crossed diagonals are close glyph evidence");
+            CGImageRelease(image);CGContextRelease(ctx);
+        }
+        CGColorSpaceRelease(glyphGray);
+        NSString *sheetReplay=NSProcessInfo.processInfo.environment[@"FASTBOT_UNLABELED_SHEET_REPLAY"];
+        if(sheetReplay.length) {
+            NSData *data=[NSData dataWithContentsOfFile:sheetReplay];
+            NSDictionary *snapshot=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil][@"snapshot"];
+            NSArray *hints=[FBTreeAdapter pageFromSnapshot:snapshot bundleID:@"sample"][@"sheetDismissHints"];
+            NSCAssert(hints.count==1,@"one structural hint from real unlabeled sheet");
+            NSString *imagePath=[[sheetReplay stringByDeletingPathExtension] stringByAppendingPathExtension:@"png"];
+            CGImageSourceRef source=CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:imagePath],NULL);
+            NSCAssert(source,@"archived screenshot required");
+            CGImageRef image=CGImageSourceCreateImageAtIndex(source,0,NULL);
+            NSArray *f=snapshot[@"frame"]; CGRect viewport=CGRectMake([f[0] doubleValue],[f[1] doubleValue],[f[2] doubleValue],[f[3] doubleValue]);
+            NSCAssert(FBHasVisualCloseGlyph(image,viewport,hints[0][@"bounds"]),@"archived X glyph verified");
+            NSCAssert(!FBHasVisualCloseGlyph(image,viewport,@[@410,@350,@427,@367]),@"unrelated icon is not a close glyph");
+            CGImageRelease(image);CFRelease(source);
+        }
         NSCAssert(FBSystemUpdateCredentialPrompt(@[@"输入密码以在今晚更新",@"稍后提醒我"]), @"system update passcode overlay");
         NSCAssert(FBSystemUpdateCredentialPrompt(@[@"Enter Passcode to Update Tonight",@"Remind Me Later"]), @"English update overlay");
         NSCAssert(!FBSystemUpdateCredentialPrompt(@[@"输入密码",@"登录"]), @"ordinary app sign-in is distinct");

@@ -1,6 +1,43 @@
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 
+// A screenshot alone never supplies an action. This verifies the glyph only
+// inside an independently qualified, fresh accessibility sheet-header hint.
+static inline BOOL FBHasVisualCloseGlyph(CGImageRef image, CGRect screen, NSArray *bounds) {
+    if(!image || CGRectIsEmpty(screen) || bounds.count!=4) return NO;
+    double x=[bounds[0] doubleValue],y=[bounds[1] doubleValue],w=[bounds[2] doubleValue]-x,h=[bounds[3] doubleValue]-y;
+    if(w<12||w>36||h<12||h>36||fabs(w-h)>8||!CGRectContainsRect(screen,CGRectMake(x,y,w,h)))return NO;
+    double sx=(double)CGImageGetWidth(image)/CGRectGetWidth(screen),sy=(double)CGImageGetHeight(image)/CGRectGetHeight(screen);
+    if(sx<=0||sy<=0||fabs(sx-sy)>MAX(sx,sy)*.05)return NO;
+    CGImageRef crop=CGImageCreateWithImageInRect(image,CGRectMake((x-CGRectGetMinX(screen))*sx,(y-CGRectGetMinY(screen))*sy,w*sx,h*sy));
+    if(!crop)return NO;
+    enum { n=25 };
+    unsigned char pixels[n][n]={}; unsigned int histogram[256]={};
+    CGColorSpaceRef gray=CGColorSpaceCreateDeviceGray();
+    CGContextRef context=CGBitmapContextCreate(pixels,n,n,8,n,gray,(CGBitmapInfo)kCGImageAlphaNone);
+    CGColorSpaceRelease(gray);
+    if(!context){CGImageRelease(crop);return NO;}
+    CGContextDrawImage(context,CGRectMake(0,0,n,n),crop);
+    CGContextRelease(context);CGImageRelease(crop);
+    for(int i=0;i<n;i++)for(int j=0;j<n;j++)++histogram[pixels[i][j]];
+    unsigned int sum=0;int background=255;
+    for(int i=0;i<256;i++){sum+=histogram[i];if(sum>=n*n/2){background=i;break;}}
+    int first=0,second=0,off=0,offTotal=0;
+    for(int i=3;i<n-3;i++) {
+        BOOL a=NO,b=NO;
+        for(int delta=-2;delta<=2;delta++) {
+            a |= abs((int)pixels[i][i+delta]-background)>=45;
+            b |= abs((int)pixels[i][n-1-i+delta]-background)>=45;
+        }
+        first+=a;second+=b;
+    }
+    for(int i=1;i<n-1;i++)for(int j=1;j<n-1;j++) {
+        if(abs(i-j)<=3||abs(i+j-(n-1))<=3)continue;
+        ++offTotal;off+=abs((int)pixels[i][j]-background)>=45;
+    }
+    return first>=15 && second>=15 && offTotal>0 && off*100<=18*offTotal;
+}
+
 // A visual hint, used only to pause and collect evidence: a broad bright card
 // surrounded on all four sides by a dim, approximately uniform backdrop.
 static inline BOOL FBHasCenteredCard(CGImageRef image) {

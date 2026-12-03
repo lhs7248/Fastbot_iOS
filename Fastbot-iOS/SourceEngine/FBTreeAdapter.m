@@ -224,6 +224,34 @@ static BOOL sheetHeaderDismiss(NSDictionary *child, NSDictionary *parent, NSArra
     }
     return NO;
 }
+static void collectSheetDismissHints(NSDictionary *parent, NSArray *screen, NSMutableArray *hints) {
+    if (hints.count>1 || !numbers(screen) || ![parent isKindOfClass:NSDictionary.class]) return;
+    NSArray *p=parent[@"frame"];
+    if (numbers(p) && [@[@"other",@"sheet"] containsObject:parent[@"kind"]]) {
+        double x=[p[0] doubleValue],y=[p[1] doubleValue],w=[p[2] doubleValue],h=[p[3] doubleValue];
+        double sw=[screen[2] doubleValue]-[screen[0] doubleValue],sh=[screen[3] doubleValue]-[screen[1] doubleValue];
+        if(w>=sw*.8 && h>=sh*.4 && y-[screen[1] doubleValue]>=48 && fabs(y+h-[screen[3] doubleValue])<=24) {
+            for(NSDictionary *child in parent[@"children"]) {
+                NSArray *f=child[@"frame"];
+                if(![child[@"kind"] isEqual:@"other"] || str(child[@"label"]).length || str(child[@"identifier"]).length ||
+                   [child[@"children"] count] || (child[@"enabled"] && ![child[@"enabled"] boolValue]) || !numbers(f)) continue;
+                double bx=[f[0] doubleValue],by=[f[1] doubleValue],bw=[f[2] doubleValue],bh=[f[3] doubleValue];
+                if(bw<12||bw>36||bh<12||bh>36||fabs(bw-bh)>8||by<y||by-y>50||bx+bw>x+w||x+w-bx-bw>32) continue;
+                for(NSDictionary *title in parent[@"children"]) {
+                    NSArray *t=title[@"frame"];
+                    if(![title[@"kind"] isEqual:@"staticText"] || !str(title[@"label"]).length || !numbers(t) ||
+                       fabs([t[0] doubleValue]+[t[2] doubleValue]/2-x-w/2)>24 ||
+                       fabs([t[1] doubleValue]+[t[3] doubleValue]/2-by-bh/2)>16) continue;
+                    [hints addObject:@{@"bounds":@[@(bx),@(by),@(bx+bw),@(by+bh)],@"nativePath":child[@"nativePath"] ?: @[],
+                        @"title":str(title[@"label"]),@"containerFrame":p}];
+                    break;
+                }
+                if(hints.count>1)return;
+            }
+        }
+    }
+    for(NSDictionary *child in parent[@"children"]) collectSheetDismissHints(child,screen,hints);
+}
 
 static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bundle, NSMutableString *xml,
                  NSMutableString *structure, NSMutableArray *candidates, NSUInteger *count,
@@ -512,6 +540,8 @@ static void selectedTabs(NSDictionary *node, NSArray *viewport, NSMutableSet *ta
         tabs.count==1 ? [NSString stringWithFormat:@"%@/tab/%@",str(bundleID),tabs.anyObject] :
         [NSString stringWithFormat:@"ios-source-%016llx",(unsigned long long)hash];
     NSDictionary *identity = projection(activityKey, candidates);
+    NSMutableArray *sheetDismissHints=[NSMutableArray array];
+    collectSheetDismissHints(snapshot,screen,sheetDismissHints);
     return @{
         @"structureToken":identity[@"structureToken"], @"instanceToken":identity[@"instanceToken"],
         @"headerToken":headers.count == 1 ? token(normalizedValue(headers.anyObject)) : @"",
@@ -519,6 +549,7 @@ static void selectedTabs(NSDictionary *node, NSArray *viewport, NSMutableSet *ta
         @"xml" : xml,
         @"pageKey" : [NSString stringWithFormat:@"ios-source-%016llx", (unsigned long long)hash],
         @"candidates" : candidates,
+        @"sheetDismissHints":sheetDismissHints,
         @"escapeGesture" : candidates.count == 0 && containsCounter(snapshot) ? @"preview_tap" : @"edge_back",
         @"nodeCount" : @(count)
     };

@@ -368,6 +368,10 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
     NSMutableSet *diagnosticContexts = [NSMutableSet set];
     NSMutableSet *densityEvidenceBuckets = [NSMutableSet set];
     NSMutableSet *exitFailureEvidencePages = [NSMutableSet set];
+    NSDictionary *lastVisualSheetHint=nil, *pendingVisualSheetHint=nil;
+    NSString *pendingVisualSheetPage=nil;
+    NSUInteger visualSheetAttempts=0;
+    NSTimeInterval nextVisualSheetAttempt=0;
     NSTimeInterval duration = minutes * 60;
     double remainingSeconds = [env[@"FASTBOT_SECONDS"] doubleValue];
     if ([strategy isEqual:@"adaptive"] && remainingSeconds > 0 && remainingSeconds < duration)
@@ -558,7 +562,20 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                 } else finalSnapshotAvailable=NO;
                 NSDictionary *page =
                     normalized ? [FBTreeAdapter pageFromSnapshot:[policy projectSnapshot:normalized] bundleID:bundle] : nil;
+                NSArray *visualHints=page[@"sheetDismissHints"];
+                NSDictionary *visualHint=visualHints.count==1 ? visualHints.firstObject : nil;
                 if (page && remaining > 0 && !snapshotError) {
+                    BOOL sameHint=visualHint && [visualHint[@"bounds"] isEqual:lastVisualSheetHint[@"bounds"]] &&
+                        [visualHint[@"nativePath"] isEqual:lastVisualSheetHint[@"nativePath"]];
+                    if (!sameHint) { visualSheetAttempts=0; lastVisualSheetHint=visualHint; }
+                    if (pendingVisualSheetHint) {
+                        BOOL stillPresent=visualHint && [visualHint[@"bounds"] isEqual:pendingVisualSheetHint[@"bounds"]] &&
+                            [visualHint[@"nativePath"] isEqual:pendingVisualSheetHint[@"nativePath"]];
+                        BOOL observedDismissed=!stillPresent && ![page[@"pageKey"] isEqual:pendingVisualSheetPage];
+                        FBAudit(audit,@{@"kind":@"visual_sheet_dismissal_observation",@"result":observedDismissed?@"observed_absent":@"unconfirmed",
+                            @"sourcePage":pendingVisualSheetPage ?: @"",@"pageKey":page[@"pageKey"]});
+                        pendingVisualSheetHint=nil;pendingVisualSheetPage=nil;
+                    }
                     failures = 0;
                     NSDictionary *effect = [guard observePage:page inputVisible:inputVisible];
                     if (effect)
@@ -770,6 +787,40 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     }
                     [NSThread sleepForTimeInterval:0.1];
                     continue;
+                }
+                if (regionEligible && regionEnabled && !inputVisible && visualHint && visualSheetAttempts<2 &&
+                    CACurrentMediaTime()>=nextVisualSheetAttempt && (regionExit || [guard regionNeedsExitAtTime:CACurrentMediaTime()] ||
+                    [guard regionalExitBackoffAtTime:CACurrentMediaTime()])) {
+                    // The unlabelled accessibility element remains outside the
+                    // model candidate pool. Only a fresh matching tree AND a
+                    // verified visible X glyph can dispatch this bounded dismissal.
+                    nextVisualSheetAttempt=CACurrentMediaTime()+5;
+                    ++visualSheetAttempts;
+                    __block BOOL dispatched=NO;
+                    BOOL completed=FBPerformTargetOperation(testCase,app,^{
+                        NSError *freshError=nil;
+                        id<XCUIElementSnapshot> fresh=[app snapshotWithError:&freshError];
+                        if(!fresh || freshError || app.state!=XCUIApplicationStateRunningForeground)return;
+                        CGRect f=fresh.frame;
+                        if(!CGRectEqualToRect(f,viewportFrame) || !CGRectEqualToRect(f,app.frame))return;
+                        NSUInteger freshRemaining=5000;BOOL freshInput=NO;
+                        NSDictionary *freshRaw=FBNormalize(fresh,0,&freshRemaining,@[],&freshInput,@[@(f.origin.x),@(f.origin.y),@(f.size.width),@(f.size.height)]);
+                        if(!freshRaw || !freshRemaining || freshInput)return;
+                        NSArray *freshHints=[FBTreeAdapter pageFromSnapshot:[policy projectSnapshot:freshRaw] bundleID:bundle][@"sheetDismissHints"];
+                        if(freshHints.count!=1 || ![freshHints.firstObject isEqual:visualHint])return;
+                        XCUIScreenshot *freshShot=app.screenshot;
+                        if(!FBHasVisualCloseGlyph(freshShot.image.CGImage,f,visualHint[@"bounds"]) || CACurrentMediaTime()>=deadline-outcomeReserve)return;
+                        NSArray *b=visualHint[@"bounds"];
+                        double x=([b[0] doubleValue]+[b[2] doubleValue])/2, y=([b[1] doubleValue]+[b[3] doubleValue])/2;
+                        [[app coordinateWithNormalizedOffset:CGVectorMake((x-CGRectGetMinX(f))/CGRectGetWidth(f),(y-CGRectGetMinY(f))/CGRectGetHeight(f))] tap];
+                        dispatched=YES;
+                    });
+                    FBAudit(audit,@{@"kind":@"visual_sheet_dismissal",@"result":completed && dispatched?@"dispatched":@"unverified",
+                        @"pageKey":page[@"pageKey"],@"attempt":@(visualSheetAttempts)});
+                    if(completed && dispatched) {
+                        pendingVisualSheetHint=visualHint;pendingVisualSheetPage=page[@"pageKey"];
+                        [graph invalidate];finalSnapshotAvailable=NO;continue;
+                    }
                 }
                 if (regionEligible && regionEnabled && inputVisible && !regionExit &&
                     [guard keyboardRegionNeedsExitAtTime:CACurrentMediaTime()] && CACurrentMediaTime() >= nextKeyboardDismissal) {
