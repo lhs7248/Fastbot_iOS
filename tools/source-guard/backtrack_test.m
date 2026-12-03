@@ -64,6 +64,12 @@ int main(void) {
         [region regionExclusionsForPage:home atTime:2];
         NSCAssert([region.navigationOutcome isEqual:@"arrived"] &&
             [[region forwardSelectionExclusionsForCandidates:root] containsObject:click(one)], @"stay after rotation");
+        NSDictionary *deep = @{@"pageKey":@"deep",@"activityKey":@"deep",@"candidates":@[first]};
+        [region observePage:deep inputVisible:NO];
+        [region regionExclusionsForPage:deep atTime:80];
+        [region regionExclusionsForPage:deep atTime:101];
+        [region observePage:deep inputVisible:NO];
+        NSCAssert([region regionExclusionsForPage:deep atTime:116], @"failed regional exit must retry within 15 seconds instead of restarting full budget");
         FBExplorationGuard *fork = [FBExplorationGuard new];
         NSMutableDictionary *same = [first mutableCopy];
         same[@"bounds"] = second[@"bounds"];

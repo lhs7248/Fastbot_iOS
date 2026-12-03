@@ -99,6 +99,7 @@ static NSString *operationKey(NSDictionary *a) {
 @property(nonatomic) BOOL protectingArrival;
 @property(nonatomic, strong) NSMutableDictionary *branchCooldowns;
 @property(nonatomic) NSTimeInterval exitStarted;
+@property(nonatomic) NSTimeInterval nextExitRetry;
 @property(nonatomic, strong) NSMutableSet *exitSources;
 @property(nonatomic) BOOL leavingRegion, rootVisible, actionExecuted;
 @property(nonatomic, strong) NSMutableSet *regionScenes;
@@ -471,6 +472,18 @@ static NSString *sceneKey(NSDictionary *page) {
     self.leavingRegion = NO;
     self.exitAttempts = 0;
     self.rootEntry = nil;
+    self.nextExitRetry = 0;
+}
+- (void)pauseFailedExitAt:(NSTimeInterval)now {
+    if (self.visitedNavigationTabs.count > 1 && !self.rootVisible) {
+        // A failed backtrack is not a new region arrival. Preserve the original
+        // exploration age and allow a brief rediscovery interval before retrying.
+        self.leavingRegion = NO;
+        self.nextExitRetry = now + 15;
+        self.exitAttempts = 0;
+    } else {
+        [self resetRegionAt:now];
+    }
 }
 - (NSArray *)regionExclusionsForPage:(NSDictionary *)page atTime:(NSTimeInterval)now {
     self.observationTime = now;
@@ -521,7 +534,7 @@ static NSString *sceneKey(NSDictionary *page) {
     self.actionExecuted = NO;
     NSTimeInterval age = now - self.regionStart, stale = now - self.lastNovelty;
     BOOL cycle = stale >= 15 && [self repeatingScenes];
-    if (!self.leavingRegion && (cycle || age >= 75 || (age >= 45 && stale >= 15))) {
+    if (!self.leavingRegion && now >= self.nextExitRetry && (cycle || age >= 75 || (age >= 45 && stale >= 15))) {
         self.leavingRegion = YES;
         self.exitStarted = now;
         self.exitSources = [NSMutableSet set];
@@ -560,14 +573,14 @@ static NSString *sceneKey(NSDictionary *page) {
         }
     }
     if (repeatedSource || self.exitAttempts >= 10 || (!self.rootVisible && now - self.exitStarted >= 20)) {
-        [self resetRegionAt:now];
+        [self pauseFailedExitAt:now];
         self.regionDecision = repeatedSource ? @"exit_loop" : @"exit_limit";
         return nil;
     }
     NSArray *allowedExit = self.rootVisible ? [self tabExclusions:candidates exhausted:YES] :
         [self exhaustedExitExclusionsForCandidates:candidates];
     if (!allowedExit) {
-        [self resetRegionAt:now];
+        [self pauseFailedExitAt:now];
         self.regionDecision = @"exit_unavailable";
         return nil;
     }
