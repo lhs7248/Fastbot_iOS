@@ -185,9 +185,29 @@ static NSDictionary<NSString *, NSDictionary *> *navigationTabs(NSDictionary *no
     return ids;
 }
 
+// Group only explicit repeated native data rows. Uncertain menu/grid cells
+// retain their individual operation identities and are not inferred as records.
+static NSString *recordRowShape(NSDictionary *child, NSDictionary *parent) {
+    if (![child[@"kind"] isEqual:@"cell"] || !numbers(child[@"frame"]) || !numbers(parent[@"frame"])) return nil;
+    if ([child[@"frame"][2] doubleValue] < .7*[parent[@"frame"][2] doubleValue]) return nil;
+    NSString *label = str(child[@"label"]);
+    NSMutableArray *roles = [NSMutableArray array];
+    NSUInteger textFields = 0;
+    for (NSDictionary *descendant in child[@"children"]) {
+        NSString *kind = str(descendant[@"kind"]);
+        [roles addObject:kind];
+        if ([kind isEqual:@"staticText"] && str(descendant[@"label"]).length) ++textFields;
+    }
+    // Numeric data or several independent text fields provides conservative
+    // evidence of a record. Single-label menu cells remain exact entries.
+    BOOL numeric = ![normalizedValue(label) isEqual:label];
+    if (!numeric && textFields < 2) return nil;
+    return [NSString stringWithFormat:@"cell/%@/%@",roles,textFields>=2 ? @"multiple_fields" : normalizedValue(label)];
+}
+
 static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bundle, NSMutableString *xml,
                  NSMutableString *structure, NSMutableArray *candidates, NSUInteger *count,
-                 BOOL ancestorEnabled, NSMutableDictionary *clickRegions, NSMutableDictionary *liveCounts, BOOL isHeaderBack, BOOL insideWeb, NSMutableSet *scrollRegions, NSDictionary *tab) {
+                 BOOL ancestorEnabled, NSMutableDictionary *clickRegions, NSMutableDictionary *liveCounts, BOOL isHeaderBack, BOOL insideWeb, NSMutableSet *scrollRegions, NSDictionary *tab, NSString *recordFamily) {
     if (![n isKindOfClass:NSDictionary.class] || [FBTreeAdapter isSystemInputContainer:n])
         return;
     (*count)++;
@@ -298,16 +318,26 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
             candidate[@"navigationGroup"] = tab[@"group"];
             candidate[@"navigationSelected"] = @([n[@"selected"] boolValue]);
         }
+        if (recordFamily && click && [kind isEqual:@"cell"]) candidate[@"recordFamilyToken"] = recordFamily;
         [candidates addObject:candidate];
     }
     id children = n[@"children"];
     if ([children isKindOfClass:NSArray.class]) {
+        NSMutableDictionary *rowCounts = [NSMutableDictionary dictionary];
+        BOOL nativeList = [@[@"table",@"collectionView"] containsObject:kind];
+        if (nativeList) for (NSDictionary *child in children) {
+            NSString *shape = recordRowShape(child,n);
+            if (shape) rowCounts[shape] = @([rowCounts[shape] unsignedIntegerValue]+1);
+        }
         NSUInteger i = 0;
         for (NSDictionary *child in children) {
             NSDictionary *childTab = ([child[@"kind"] isEqual:@"button"] || [child[@"kind"] isEqual:@"tab"]) ?
                 tabs[str(child[@"label"])] : nil;
+            NSString *shape = nativeList ? recordRowShape(child,n) : nil;
+            NSString *family = shape && [rowCounts[shape] unsignedIntegerValue]>=3 ?
+                token([NSString stringWithFormat:@"%@/%@/%@",kind,path,shape]) : nil;
             walk(child, [path stringByAppendingFormat:@"/%lu", (unsigned long)i++], screen, bundle, xml,
-                 structure, candidates, count, enabled, clickRegions, liveCounts, headerBack(child, children, screen), insideWeb || [kind isEqual:@"webView"], scrollRegions, childTab);
+                 structure, candidates, count, enabled, clickRegions, liveCounts, headerBack(child, children, screen), insideWeb || [kind isEqual:@"webView"], scrollRegions, childTab, family);
         }
     }
     [xml appendString:@"</node>"];
@@ -390,7 +420,7 @@ static void selectedTabs(NSDictionary *node, NSArray *viewport, NSMutableSet *ta
     }
     NSMutableDictionary *liveCounts = [NSMutableDictionary dictionary];
     walk(snapshot, @"0", screen, str(bundleID), xml, structure, candidates, &count, YES,
-         [NSMutableDictionary dictionary], liveCounts, NO, NO, [NSMutableSet set], nil);
+         [NSMutableDictionary dictionary], liveCounts, NO, NO, [NSMutableSet set], nil, nil);
     for (NSUInteger i=0; i<candidates.count; i++) {
         NSMutableDictionary *candidate = [candidates[i] mutableCopy];
         candidate[@"liveMatchCount"] = liveCounts[candidate[@"liveIdentity"]] ?: @1;

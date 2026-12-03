@@ -30,6 +30,26 @@ int main(void) {
         NSCAssert(![a[@"structureToken"] isEqual:page(@"Reports",@"Record A",@"next",0)[@"structureToken"]], @"distinct title");
         NSCAssert(![a[@"structureToken"] isEqual:page(@"Items 1",@"Record A",@"edit",0)[@"structureToken"]], @"distinct function");
         NSCAssert(tabToken(1) && [tabToken(1) isEqual:tabToken(3)], @"same tab survives native path changes");
+        NSMutableArray *rows = [NSMutableArray array];
+        for (NSUInteger i=0;i<3;i++) [rows addObject:@{@"kind":@"cell", @"label":[NSString stringWithFormat:@"Record %lu",(unsigned long)i], @"frame":@[@0,@(100+i*45),@320,@40]}];
+        NSDictionary *table = @{@"kind":@"table",@"frame":@[@0,@100,@320,@200],@"children":rows};
+        NSDictionary *menu = @{@"kind":@"button",@"label":@"Settings",@"frame":@[@0,@400,@100,@45]};
+        NSDictionary *list = [FBTreeAdapter pageFromSnapshot:@{@"kind":@"application",@"frame":@[@0,@0,@320,@640],@"children":@[table,menu]} bundleID:@"sample"];
+        NSMutableSet *exact=[NSMutableSet set], *families=[NSMutableSet set];
+        for (NSDictionary *c in list[@"candidates"]) {
+            if ([c[@"role"] isEqual:@"cell"]) {
+                [exact addObject:c[@"entryToken"]];
+                NSCAssert(c[@"recordFamilyToken"], @"recognized repeated native data row must have a family");
+                [families addObject:c[@"recordFamilyToken"]];
+            } else NSCAssert(!c[@"recordFamilyToken"], @"function button and container retain individual semantics");
+        }
+        NSCAssert(exact.count==3 && families.count==1, @"three exact row operations one inferred record family");
+        NSArray *functions = @[@"Sales 1",@"Inventory 2",@"Reports 3"];
+        NSMutableArray *menuRows = [NSMutableArray array];
+        for (NSUInteger i=0;i<3;i++) [menuRows addObject:@{@"kind":@"cell",@"label":functions[i],@"frame":@[@0,@(100+i*45),@320,@40]}];
+        NSDictionary *menuTable = @{@"kind":@"table",@"frame":@[@0,@100,@320,@200],@"children":menuRows};
+        NSDictionary *menuPage=[FBTreeAdapter pageFromSnapshot:menuTable bundleID:@"sample"];
+        for (NSDictionary *c in menuPage[@"candidates"]) NSCAssert(!c[@"recordFamilyToken"], @"numeric badges do not merge different function labels");
         NSLog(@"semantic scene identity fixtures passed");
     }
 }
