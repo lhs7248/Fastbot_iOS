@@ -1,6 +1,7 @@
 #import "FBSourceExplorer.h"
 #import "FBRecoverableActionIssue.h"
 #import "FBVisualObstruction.h"
+#import "FBOutcomeReserve.h"
 #import "FBPhotoPermission.h"
 #import <UIKit/UIKit.h>
 #import "FBExplorationGuard.h"
@@ -354,6 +355,8 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
     FBBusinessDepth *business=[[FBBusinessDepth alloc] initWithEnvironment:env startTime:runStarted deadline:deadline];
     if(!business.valid){[audit closeFile];[engine close];if(error)*error=FBError(@"Invalid bounded business profile");return NO;}
     BOOL finalSnapshotAvailable=NO;
+    NSTimeInterval longestActionSeconds = 0;
+    BOOL reserveLogged = NO;
     NSMutableSet *executedExcluded=[NSMutableSet set];
     NSArray *excludedModules=[NSJSONSerialization JSONObjectWithData:[(env[@"FASTBOT_BLOCKED_MODULES"] ?: @"[]") dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
     @try {
@@ -674,6 +677,18 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                         @"step":@(guard.exitAttempts), @"scene":guard.regionScene, @"pageKey":page[@"pageKey"], @"hasExit":@(regionExit != nil)});
                 }
                 if (regionExit) selectionExhausted = NO;
+                // Once the final-observation reserve begins, neither recovery
+                // nor a new model action may change the currently observed UI.
+                NSTimeInterval outcomeReserve = FBOutcomeReserve(longestActionSeconds, policy.readOnly);
+                if (!policy.readOnly && CACurrentMediaTime() >= deadline - outcomeReserve) {
+                    if (!reserveLogged) {
+                        reserveLogged = YES;
+                        FBAudit(audit,@{@"kind":@"outcome_reserve",@"seconds":@(outcomeReserve),
+                                       @"longestActionSeconds":@(longestActionSeconds)});
+                    }
+                    [NSThread sleepForTimeInterval:0.1];
+                    continue;
+                }
                 BOOL forwardAvailable = layeredNavigation && [guard hasForwardActionForCandidates:candidates];
                 BOOL exhaustionCandidate = !regionExit && page && remaining > 0 && !snapshotError &&
                     (selectionExhausted || (layeredNavigation ? !forwardAvailable :
@@ -762,8 +777,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     tree.lifetime = XCTAttachmentLifetimeKeepAlways;
                     [testCase addAttachment:tree];
                 }
-                // A reviewed dispatch takes another snapshot and live target lookup.
-                NSTimeInterval outcomeReserve = policy.readOnly ? 8 : 2;
+                // The setup and evidence write above can consume the remaining budget.
                 if (CACurrentMediaTime() >= deadline - outcomeReserve) {
                     [NSThread sleepForTimeInterval:0.1];
                     continue;
@@ -910,6 +924,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     }
                 }
                 [business recordAction:action target:selectedTarget allowed:businessClickAllowed executed:executed atTime:CACurrentMediaTime()];
+                longestActionSeconds = MAX(longestActionSeconds, CACurrentMediaTime()-started);
                 if(executed) {
                     finalSnapshotAvailable=NO;
                     if([excludedModules containsObject:selectedTarget[@"label"] ?: @""])[executedExcluded addObject:selectedTarget[@"label"]];

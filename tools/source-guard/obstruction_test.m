@@ -4,9 +4,14 @@
 #import "FBTreeAdapter.h"
 #import "FBPhotoPermission.h"
 #import "FBRecoverableActionIssue.h"
+#import "FBOutcomeReserve.h"
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
+        NSCAssert(FBOutcomeReserve(0, NO) == 4, @"minimum generic observation reserve");
+        NSCAssert(FBOutcomeReserve(16.4, NO) >= 18.4, @"slow navigation must reserve a confirmed final observation");
+        NSCAssert(FBOutcomeReserve(100, NO) == 25, @"generic observation reserve is bounded");
+        NSCAssert(FBOutcomeReserve(20, YES) == 8, @"existing reviewed business policy is unchanged");
         NSCAssert(FBIsRecoverableActionIssue(@"Failed to no matches found for Elements matching predicate 'identifier == x'", @""), @"stale course");
         NSCAssert(FBIsRecoverableActionIssue(@"Failed to tap StaticText: No matches found", @""), @"stale text");
         NSCAssert(!FBIsRecoverableActionIssue(@"Failed to tap: no matches found", @"Application crashed"), @"fatal issue");
