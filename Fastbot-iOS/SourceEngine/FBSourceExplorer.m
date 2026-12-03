@@ -788,13 +788,15 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                 if (policy.readOnly && !reviewedBack) [exclusions addObject:@{@"act":@"BACK"}];
                 NSArray *navigationExclusions = (policy.readOnly || inputVisible || (layeredNavigation && guard.hasObservedParent)) ? nil :
                     [guard navigationExclusionsForCandidates:candidates];
-                NSArray *planMask = (!layeredNavigation || guard.protectingArrival || toolbarExit || regionExit || exitExclusions || navigationExclusions) ?
-                    nil : [graph maskForPlanWithAllowedExclusions:exclusions];
+                BOOL graphMayPlan = layeredNavigation && !guard.protectingArrival && !toolbarExit && !regionExit && !exitExclusions && !navigationExclusions;
+                NSArray *planMask = graphMayPlan ? [graph maskForPlanWithAllowedExclusions:exclusions] : nil;
+                NSString *graphDecisionReason = graph ? (graphMayPlan ? graph.selectionReason : @"guard_priority") : nil;
                 NSDictionary *action = [engine nextActionForXML:lastXML
                                                         pageKey:page[@"activityKey"] ?: page[@"pageKey"]
                                                excludingActions:toolbarExit ?: regionExit ?: exitExclusions ?: navigationExclusions ?: planMask ?: exclusions
                                                           error:&decisionError];
                 if (!toolbarExit && !regionExit && !exitExclusions && (navigationExclusions || planMask) && [action[@"act"] isEqual:@"NOP"]) {
+                    if (planMask) graphDecisionReason = @"native_no_action";
                     navigationExclusions = nil;
                     planMask = nil;
                     action = [engine nextActionForXML:lastXML
@@ -944,6 +946,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                 if (layeredNavigation) {
                     record[@"structureToken"] = page[@"structureToken"];
                     record[@"instanceToken"] = page[@"instanceToken"];
+                    if (graphDecisionReason) record[@"graphDecisionReason"] = graphDecisionReason;
                     if (planMask) record[@"plannedStep"] = graph.recommendation[@"step"];
                     [graph record:action executed:executed reason:reason time:started planned:planMask != nil];
                 }

@@ -20,6 +20,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
 @interface FBExplorationGraph ()
 @property(nonatomic, copy) NSString *policy, *scene, *region, *expected, *phase, *confirmedEntry;
 @property(nonatomic, copy) NSString *stage, *allocation;
+@property(nonatomic, copy, readwrite) NSString *selectionReason;
 @property(nonatomic, strong) NSMutableDictionary *entries, *edges, *regions, *instances, *visible, *totals;
 @property(nonatomic, strong) NSDictionary *pending, *recommendation, *history;
 @property(nonatomic, strong) NSMutableSet *scenes, *tabs, *arrivals, *windows;
@@ -428,18 +429,41 @@ static void increment(NSMutableDictionary *row, NSString *key) {
     return best;
 }
 - (NSArray *)maskForPlanWithAllowedExclusions:(NSArray *)excluded {
+    self.selectionReason = @"passive";
     if (![self.policy isEqual:@"frontier"] && ![self.policy isEqual:@"adaptive"]) return nil;
+    self.selectionReason = @"reuse_depth";
     if ([self.policy isEqual:@"adaptive"] && [self.allocation isEqual:@"depth"]) return nil;
     NSString *key = self.recommendation[@"step"];
+    self.selectionReason = @"missing_or_unsafe_step";
     if (!key || ![self.entries[key][@"safe"] boolValue]) return nil;
+    NSDictionary *step = self.entries[key];
+    BOOL direct = !self.recommendation[@"expected"] && ![self.recommendation[@"retest"] boolValue];
+    if (direct && [step[@"act"] hasPrefix:@"SCROLL_"]) {
+        // A new viewport is only a discovery opportunity. Do not replace local
+        // Reuse selection when there are still untried, allowed click operations.
+        self.selectionReason = @"repeat_scroll";
+        if ([step[@"attempts"] unsignedIntegerValue]) return nil;
+        self.selectionReason = @"reuse_untried_local";
+        for (NSString *visibleKey in self.visible) {
+            NSDictionary *candidate = self.entries[visibleKey];
+            if ([candidate[@"act"] isEqual:@"CLICK"] && !candidate[@"tab"] &&
+                ![candidate[@"attempts"] unsignedIntegerValue] && [self available:candidate] &&
+                ![excluded containsObject:self.visible[visibleKey]]) return nil;
+        }
+    }
+    self.selectionReason = @"already_reached_tab";
+    if (direct && step[@"tab"] && [self.arrivals containsObject:step[@"tab"]]) return nil;
+    self.selectionReason = @"retest_budget";
     if ([self.recommendation[@"retest"] boolValue] &&
         self.retestSeconds + MAX(1,[self.recommendation[@"seconds"] doubleValue]) > 60) return nil;
     NSDictionary *target = self.visible[key];
+    self.selectionReason = @"blocked_or_missing_target";
     if (!target || [excluded containsObject:target]) return nil;
     NSMutableOrderedSet *mask = [NSMutableOrderedSet orderedSetWithArray:excluded];
     for (NSDictionary *op in self.allOperations)
         if (![op isEqual:target]) [mask addObject:op];
     [mask addObject:@{@"act":@"BACK"}];
+    self.selectionReason = @"applied";
     return mask.array;
 }
 - (NSDictionary *)summary {

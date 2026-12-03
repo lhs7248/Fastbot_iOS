@@ -3,6 +3,7 @@
 // Owned by one Runner. The graph never retains XCUI elements or raw snapshots.
 @interface FBExplorationGraph : NSObject
 @property(nonatomic, readonly) NSDictionary *recommendation;
+@property(nonatomic, readonly) NSString *selectionReason;
 @property(nonatomic, readonly) NSDictionary *summary;
 @property(nonatomic, readonly) NSDictionary *memory;
 - (instancetype)initWithPolicy:(NSString *)policy history:(NSDictionary *)history;
