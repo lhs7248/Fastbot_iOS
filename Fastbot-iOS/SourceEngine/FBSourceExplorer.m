@@ -201,7 +201,7 @@ static XCUIElement *FBFreshSingleTarget(XCUIApplication *app, NSDictionary *targ
     if (CACurrentMediaTime() >= groupDeadline) { diagnostic[@"reason"]=@"group_timeout"; return nil; }
     // A reviewed return control has snapshot-unique bounds. Resolve
     // their exact native path and verify the live identity, frame and hittability.
-    if (([target[@"recognition"] isEqual:@"inferred_header_back"] || [target[@"navigationSheetDismiss"] boolValue]) &&
+    if ([target[@"recognition"] isEqual:@"inferred_header_back"] &&
         [target[@"liveMatchCount"] unsignedIntegerValue]==1) {
         NSArray *path=target[@"nativePath"];
         if(![path isKindOfClass:NSArray.class]||!path.count||path.count>60){diagnostic[@"reason"]=@"invalid_native_path";return nil;}

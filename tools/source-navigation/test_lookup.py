@@ -55,6 +55,11 @@ arrow.label=@"Other";ck(lookup(app,t,d,20)==nil);arrow.label=@"";
 arrow.frame=NSMakeRect(100,200,20,43);ck(lookup(app,t,d,20)==nil);arrow.frame=NSMakeRect(8,48,20,43);
 t[@"nativePath"]=@[@-1];ck(lookup(app,t,d,20)==nil);t[@"nativePath"]=@[@499];
 ck(lookup(app,t,d,9)==nil);t[@"liveMatchCount"]=@2;ck(lookup(app,t,d,20)==nil);
+// Labeled native sheet buttons must use the exact live query rather than
+// assuming an accessibility snapshot's child indexes are XCUI query indexes.
+t[@"recognition"]=@"native_role";t[@"navigationSheetDismiss"]=@YES;t[@"liveMatchCount"]=@1;
+t[@"label"]=@"Close selection";arrow.label=@"Close selection";
+NSUInteger calls=arrow.snapshotCalls;ck(lookup(app,t,d,20)==nil);ck(arrow.snapshotCalls==calls);
 NSLog(@"actual native-path branch passed");}return 0;}
 '''
 p=work/'lookup_fixture.m';p.write_text(prefix+branch+suffix)
