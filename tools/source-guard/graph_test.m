@@ -39,14 +39,21 @@ int main(void) {
         [scrollGraph observe:list blocked:@[] time:2];
         NSCAssert([scrollGraph.summary[@"reached"] integerValue] == 1 && ![scrollGraph.summary[@"edges"] integerValue], @"same-scene discovery is not a transition");
         FBExplorationGraph *adaptive = [[FBExplorationGraph alloc] initWithPolicy:@"adaptive" history:nil];
-        [adaptive observe:root(@"a",NO) blocked:@[] time:0];
+        NSDictionary *initial = [adaptive observe:root(@"a",NO) blocked:@[] time:0];
+        NSCAssert([initial[@"stage"] isEqual:@"initial"] && [initial[@"allocation"] isEqual:@"breadth"], @"initial breadth");
         for (int window=1; window<=4; ++window) {
             [adaptive record:click(60) executed:YES reason:@"" time:window*300-1 planned:NO];
             NSDictionary *event = [adaptive observe:root(@"a",NO) blocked:@[] time:window*300];
             NSCAssert([event[@"phase"] isEqual:window==4 ? @"pressure" : @"explore"], @"three low-growth windows");
+            NSCAssert([event[@"stage"] isEqual:window==4 ? @"saturated" : @"growth"], @"stage transition");
         }
         NSDictionary *fresh = [adaptive observe:root(@"a",YES) blocked:@[] time:1201];
         NSCAssert([fresh[@"phase"] isEqual:@"explore"], @"new frontier restores breadth");
+        NSCAssert([fresh[@"stage"] isEqual:@"growth"], @"new frontier returns to growth");
+        FBExplorationGraph *allocation = [[FBExplorationGraph alloc] initWithPolicy:@"adaptive" history:nil];
+        [allocation observe:root(@"a",NO) blocked:@[] time:0];
+        NSCAssert([[[allocation observe:root(@"a",NO) blocked:@[] time:211] objectForKey:@"allocation"] isEqual:@"depth"], @"initial depth interval");
+        NSCAssert([[[allocation observe:root(@"a",NO) blocked:@[] time:286] objectForKey:@"allocation"] isEqual:@"pressure"], @"initial pressure interval");
         for (NSString *policy in @[@"shadow",@"frontier",@"adaptive"]) {
             FBExplorationGraph *g = [[FBExplorationGraph alloc] initWithPolicy:policy history:nil];
             [g observe:root(@"a",YES) blocked:@[] time:0];

@@ -19,6 +19,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
 }
 @interface FBExplorationGraph ()
 @property(nonatomic, copy) NSString *policy, *scene, *region, *expected, *phase, *confirmedEntry;
+@property(nonatomic, copy) NSString *stage, *allocation;
 @property(nonatomic, strong) NSMutableDictionary *entries, *edges, *regions, *instances, *visible, *totals;
 @property(nonatomic, strong) NSDictionary *pending, *recommendation, *history;
 @property(nonatomic, strong) NSMutableSet *scenes, *tabs, *arrivals, *windows;
@@ -26,6 +27,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
 @property(nonatomic) double now, started, since, gain, suspendedUntil, retestSeconds;
 @property(nonatomic, strong) NSMutableSet *allOperations, *confirmedScenes;
 @property(nonatomic) NSUInteger windowActions;
+@property(nonatomic) NSUInteger reachableUntried;
 @property(nonatomic, copy) NSSet *liveHints;
 @property(nonatomic) BOOL pendingRetest;
 @property(nonatomic, strong) NSMutableArray *recent;
@@ -47,6 +49,8 @@ static void increment(NSMutableDictionary *row, NSString *key) {
         _confirmedScenes = [NSMutableSet set];
         _history = history ?: @{};
         _phase = @"explore";
+        _stage = @"initial";
+        _allocation = @"breadth";
         _recent = [NSMutableArray array];
         _marked = [NSMutableIndexSet indexSet];
     }
@@ -169,7 +173,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
     if (![self.policy isEqual:@"adaptive"]) return;
     NSUInteger window = (NSUInteger)((self.now-self.started)/300);
     if (window != self.windowIndex) {
-        self.flatWindows = window == self.windowIndex+1 && !self.windows.count && self.windowActions ?
+        self.flatWindows = window == self.windowIndex+1 && !self.windows.count && self.windowActions && self.reachableUntried < 5 ?
             self.flatWindows + 1 : 0;
         self.windowIndex = window;
         self.windowActions = 0;
@@ -177,6 +181,16 @@ static void increment(NSMutableDictionary *row, NSString *key) {
         [self.windows removeAllObjects];
     }
     self.phase = self.flatWindows >= 3 ? @"pressure" : @"explore";
+}
+- (void)updateAllocation {
+    if (![self.policy isEqual:@"adaptive"]) return;
+    double breadth, depth;
+    if (self.flatWindows >= 6) { self.stage=@"long_stable"; breadth=.10; depth=.20; }
+    else if (self.flatWindows >= 3) { self.stage=@"saturated"; breadth=.15; depth=.35; }
+    else if (self.windowIndex) { self.stage=@"growth"; breadth=.40; depth=.45; }
+    else { self.stage=@"initial"; breadth=.70; depth=.25; }
+    double position = fmod(MAX(0,self.now-self.started),300)/300;
+    self.allocation = position < breadth ? @"breadth" : position < breadth+depth ? @"depth" : @"pressure";
 }
 - (NSDictionary *)observe:(NSDictionary *)page blocked:(NSArray *)blocked time:(double)now {
     self.now = now;
@@ -242,6 +256,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
         self.flatWindows = 0;
         self.phase = @"explore";
     }
+    [self updateAllocation];
     BOOL stable = tab || ([page[@"candidates"] count] && ([page[@"activityKey"] containsString:@"/header/"] ||
                    [self.confirmedScenes containsObject:self.scene]));
     if (seen && [page[@"candidates"] count]) [self.confirmedScenes addObject:self.scene];
@@ -250,7 +265,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
     self.recommendation = [self plan];
     return @{@"kind":@"frontier", @"observation":@(self.sequence), @"scene":self.scene, @"region":self.region,
              @"instance":page[@"instanceToken"], @"confirmedEntry":self.confirmedEntry ?: @"", @"added":@(added), @"clipped":@(clipped),
-             @"phase":self.phase, @"window":@(self.windowIndex), @"retestSeconds":@(self.retestSeconds), @"plan":self.recommendation ?: @{}, @"entries":self.visible.allKeys,
+             @"phase":self.phase, @"stage":self.stage, @"allocation":self.allocation, @"window":@(self.windowIndex), @"retestSeconds":@(self.retestSeconds), @"plan":self.recommendation ?: @{}, @"entries":self.visible.allKeys,
              @"discoveredTabs":@(self.tabs.count), @"reachedTabs":@(self.arrivals.count)};
 }
 - (void)record:(NSDictionary *)action executed:(BOOL)executed reason:(NSString *)reason time:(double)time planned:(BOOL)planned {
@@ -333,7 +348,10 @@ static void increment(NSMutableDictionary *row, NSString *key) {
         }
     }
     NSMutableDictionary *areas = [NSMutableDictionary dictionary];
-    BOOL retest = [self.phase isEqual:@"pressure"] && self.retestSeconds < 60 &&
+    BOOL adaptive = [self.policy isEqual:@"adaptive"];
+    BOOL pressure = adaptive && [self.allocation isEqual:@"pressure"];
+    self.reachableUntried = 0;
+    BOOL retest = pressure && [self.phase isEqual:@"pressure"] && self.retestSeconds < 60 &&
                   fmod(self.now-self.started,300) >= 30;
     for (NSString *key in [self.entries.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
         NSDictionary *entry = self.entries[key];
@@ -344,10 +362,10 @@ static void increment(NSMutableDictionary *row, NSString *key) {
         increment(group, @"total");
         BOOL novel = ![entry[@"arrivals"] integerValue];
         if (novel) increment(group, @"unreached");
-        if (![entry[@"attempts"] integerValue]) increment(group, @"untried");
+        if (![entry[@"attempts"] integerValue]) { increment(group, @"untried"); self.reachableUntried++; }
         BOOL anomaly = retest && ([self.liveHints containsObject:key] || [self.history[@"retest"] containsObject:key]) &&
             [entry[@"arrivals"] integerValue] > 0;
-        if (!novel && ![self.phase isEqual:@"pressure"]) continue;
+        if (pressure ? novel : !novel) continue;
         if (![entry[@"safe"] boolValue] && [self.scene isEqual:source]) continue;
         double historic = [self.history[@"verified"] containsObject:key] && entry[@"arrivals"] ? .1 : 0;
         double priority = historic + (anomaly ? 1000 : 0) + (novel ? 20 : 0) -
@@ -385,6 +403,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
 }
 - (NSArray *)maskForPlanWithAllowedExclusions:(NSArray *)excluded {
     if (![self.policy isEqual:@"frontier"] && ![self.policy isEqual:@"adaptive"]) return nil;
+    if ([self.policy isEqual:@"adaptive"] && [self.allocation isEqual:@"depth"]) return nil;
     NSString *key = self.recommendation[@"step"];
     if (!key || ![self.entries[key][@"safe"] boolValue]) return nil;
     if ([self.recommendation[@"retest"] boolValue] &&
