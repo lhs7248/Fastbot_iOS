@@ -301,8 +301,19 @@ static NSString *operationKey(NSDictionary *a) {
     return effect;
 }
 - (BOOL)navigationCandidate:(NSDictionary *)c {
-    return [c[@"navigationHeaderDismiss"] boolValue] || [c[@"recognition"] isEqual:@"inferred_header_back"] ||
+    return [c[@"navigationSheetDismiss"] boolValue] || [c[@"navigationHeaderDismiss"] boolValue] || [c[@"recognition"] isEqual:@"inferred_header_back"] ||
         [@[@"返回",@"Back",@"关闭",@"Close",@"取消",@"Cancel"] containsObject:c[@"label"] ?: @""];
+}
+- (NSDictionary *)uniqueSheetDismissForCandidates:(NSArray *)candidates blocked:(NSArray *)blocked {
+    NSDictionary *found=nil;
+    for(NSDictionary *c in candidates) {
+        if(![c[@"navigationSheetDismiss"] boolValue] || ![c[@"clickable"] boolValue]) continue;
+        NSDictionary *op=operation(@{@"act":@"CLICK",@"pos":c[@"bounds"] ?: @[]});
+        if(!op || [blocked containsObject:op]) continue;
+        if(found) return nil;
+        found=op;
+    }
+    return found;
 }
 - (NSArray *)candidatesMatchingOperation:(NSDictionary *)action inCandidates:(NSArray *)candidates {
     // The page snapshot is immutable during one decision. Preserve all
@@ -522,11 +533,12 @@ static NSString *sceneKey(NSDictionary *page) {
     NSArray *candidates = page[@"candidates"] ?: @[];
     NSArray *blocks = [self exclusionsForCandidates:candidates];
     NSMutableSet *allowed = [NSMutableSet set];
+    NSDictionary *sheetDismiss=[self uniqueSheetDismissForCandidates:candidates blocked:blocks];
     for (NSDictionary *candidate in candidates) {
         if (candidate[@"navigationTabID"] || [candidate[@"editable"] boolValue] || ![candidate[@"clickable"] boolValue] ||
             ![self navigationCandidate:candidate] || ![@[@"native_role",@"inferred_header_back"] containsObject:candidate[@"recognition"] ?: @""]) continue;
         NSDictionary *click=operation(@{@"act":@"CLICK",@"pos":candidate[@"bounds"] ?: @[]});
-        if (click && ![blocks containsObject:click]) [allowed addObject:click];
+        if (click && ![blocks containsObject:click] && (!sheetDismiss || [sheetDismiss isEqual:click])) [allowed addObject:click];
     }
     if (!allowed.count) return nil;
     NSMutableOrderedSet *mask = [NSMutableOrderedSet orderedSetWithArray:blocks];
@@ -562,6 +574,7 @@ static NSString *sceneKey(NSDictionary *page) {
         if ([candidate[@"navigationSelected"] boolValue] &&
             [candidate[@"navigationTabID"] isEqual:self.selectedNavigationTab]) self.rootVisible = YES;
     }
+    for (NSDictionary *candidate in candidates) if ([candidate[@"navigationSheetDismiss"] boolValue]) self.rootVisible=NO;
     if (self.pendingTab) {
         self.navigationOutcome = self.rootVisible && [self.pendingTab isEqual:self.selectedNavigationTab] ?
             @"arrived" : @"unconfirmed";
@@ -726,6 +739,15 @@ static NSString *sceneKey(NSDictionary *page) {
     return excluded;
 }
 - (NSArray *)exhaustedExitExclusionsForCandidates:(NSArray *)candidates {
+    NSArray *initialBlocks=[self exclusionsForCandidates:candidates];
+    NSDictionary *sheetDismiss=[self uniqueSheetDismissForCandidates:candidates blocked:initialBlocks];
+    if(sheetDismiss) {
+        NSMutableOrderedSet *mask=[NSMutableOrderedSet orderedSetWithArray:initialBlocks];
+        for(NSDictionary *action in [self availableOperations:candidates]) if(![action isEqual:sheetDismiss]) [mask addObject:action];
+        [mask addObject:@{@"act":@"BACK"}];
+        self.selectingExhaustedExit=YES;
+        return mask.array;
+    }
     if (!self.parentRoutes.count) {
         NSArray *tabs = [self tabExclusions:candidates exhausted:YES];
         if (tabs) return tabs;
@@ -733,7 +755,7 @@ static NSString *sceneKey(NSDictionary *page) {
             if ([candidate[@"navigationSelected"] boolValue]) return nil;
     }
     NSDictionary *back = @{@"act":@"BACK"};
-    NSArray *blocks = [self exclusionsForCandidates:candidates];
+    NSArray *blocks = initialBlocks;
     NSMutableArray *excluded = [blocks mutableCopy];
     BOOL hasExit = ![blocks containsObject:back];
     for (NSDictionary *candidate in candidates) {

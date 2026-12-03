@@ -73,6 +73,8 @@ int main(void) { @autoreleasepool {
      NSDictionary *replayed=[FBTreeAdapter pageFromSnapshot:archived[@"snapshot"] bundleID:@"replay"];
      NSUInteger count=[replayed[@"candidates"] count];
      check([archived[@"nodeCount"] unsignedIntegerValue]>500 && count>10 && count<100,@"dense archived list exposes only real viewport targets");
+     NSUInteger dismissals=0; for(NSDictionary *c in replayed[@"candidates"]) if([c[@"navigationSheetDismiss"] boolValue]) ++dismissals;
+     check(dismissals==1,@"archived dense sheet has exactly one verified dismissal");
      NSLog(@"dense archived replay: %lu candidates from %@ nodes",(unsigned long)count,archived[@"nodeCount"]);
  }
  NSDictionary *systemHost=node(@"other",@[@0,@476,@390,@368],@{@"children":@[
@@ -103,6 +105,17 @@ int main(void) { @autoreleasepool {
      check([candidate[@"recognition"] isEqual:@"native_role"] && [candidate[@"bounds"][1] intValue]==87,@"native header dismissal retains live native resolution");
  }
  check(nativeDismiss==1,@"only title-matching native header dismissal is recognized, not body or unrelated action");
+ NSDictionary *sheet=node(@"other",@[@0,@97,@390,@747],@{@"children":@[
+     node(@"staticText",@[@155,@102,@80,@44],@{@"label":@"选择项目"}),
+     node(@"button",@[@336,@102,@44,@44],@{@"label":@"关闭选择项目"}),
+     node(@"button",@[@336,@170,@44,@44],@{@"label":@"关闭选择项目"}),
+     node(@"button",@[@10,@102,@44,@44],@{@"label":@"关闭账户"})]});
+ NSDictionary *modal=[FBTreeAdapter pageFromSnapshot:node(@"other",@[@0,@0,@390,@844],@{@"children":@[header,sheet]}) bundleID:@"app"];
+ NSUInteger sheetExits=0;
+ for(NSDictionary *c in modal[@"candidates"]) if([c[@"navigationSheetDismiss"] boolValue]) {
+     ++sheetExits; check([c[@"bounds"][1] intValue]==102 && [c[@"bounds"][0] intValue]==336,@"sheet dismissal must align with own title");
+ }
+ check(sheetExits==1,@"right-hand sheet dismissal is recognized without business names");
  check([back[@"nativePath"] isEqual:@[@0,@0]],@"live ordinal path preserved for unlabeled target");
  NSDictionary *nestedWeb=node(@"webView",@[@0,@87,@390,@723],@{@"type":@58,@"children":@[node(@"webView",@[@0,@87,@390,@723],@{@"type":@58,@"children":@[node(@"staticText",@[@16,@181,@77,@19],@{@"label":@"生效日期："})]})]});
  NSDictionary *wp=[FBTreeAdapter pageFromSnapshot:node(@"other",@[@0,@0,@390,@844],@{@"children":@[nestedWeb]}) bundleID:@"app"];

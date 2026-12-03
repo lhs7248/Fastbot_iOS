@@ -204,10 +204,30 @@ static NSString *recordRowShape(NSDictionary *child, NSDictionary *parent) {
     if (!numeric && textFields < 2) return nil;
     return [NSString stringWithFormat:@"cell/%@/%@",roles,textFields>=2 ? @"multiple_fields" : normalizedValue(label)];
 }
+static BOOL dismissLabelMatchesTitle(NSString *label, NSString *title);
+static BOOL sheetHeaderDismiss(NSDictionary *child, NSDictionary *parent, NSArray *screen) {
+    if (![child[@"kind"] isEqual:@"button"] || ![@[@"other",@"sheet"] containsObject:parent[@"kind"]] ||
+        !numbers(child[@"frame"]) || !numbers(parent[@"frame"]) || !numbers(screen)) return NO;
+    NSArray *p=parent[@"frame"], *f=child[@"frame"];
+    double x=[p[0] doubleValue], y=[p[1] doubleValue], w=[p[2] doubleValue], h=[p[3] doubleValue];
+    double sx=[screen[0] doubleValue], sy=[screen[1] doubleValue], sw=[screen[2] doubleValue]-sx, sh=[screen[3] doubleValue]-sy;
+    double bx=[f[0] doubleValue], by=[f[1] doubleValue], bw=[f[2] doubleValue], bh=[f[3] doubleValue];
+    if(w<sw*.8 || h<sh*.4 || y-sy<48 || fabs(y+h-[screen[3] doubleValue])>24 ||
+       bx<x || bx+bw>x+w || bw<=0 || bw>90 || bh<=0 || bh>60 || by<y || by-y>50 ||
+       (bx-x>32 && x+w-bx-bw>32)) return NO;
+    for(NSDictionary *sibling in parent[@"children"]) {
+        if(![sibling[@"kind"] isEqual:@"staticText"] || !numbers(sibling[@"frame"])) continue;
+        NSArray *t=sibling[@"frame"];
+        if(fabs([t[0] doubleValue]+[t[2] doubleValue]/2-x-w/2)>24 ||
+           fabs([t[1] doubleValue]+[t[3] doubleValue]/2-by-bh/2)>16) continue;
+        if(dismissLabelMatchesTitle(str(child[@"label"]),str(sibling[@"label"]))) return YES;
+    }
+    return NO;
+}
 
 static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bundle, NSMutableString *xml,
                  NSMutableString *structure, NSMutableArray *candidates, NSUInteger *count,
-                 BOOL ancestorEnabled, NSMutableDictionary *clickRegions, NSMutableDictionary *liveCounts, BOOL isHeaderBack, BOOL insideWeb, NSMutableSet *scrollRegions, NSDictionary *tab, NSString *recordFamily) {
+                 BOOL ancestorEnabled, NSMutableDictionary *clickRegions, NSMutableDictionary *liveCounts, BOOL isHeaderBack, BOOL insideWeb, NSMutableSet *scrollRegions, NSDictionary *tab, NSString *recordFamily, BOOL sheetDismiss) {
     if (![n isKindOfClass:NSDictionary.class] || [FBTreeAdapter isSystemInputContainer:n])
         return;
     (*count)++;
@@ -319,6 +339,7 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
             candidate[@"navigationSelected"] = @([n[@"selected"] boolValue]);
         }
         if (recordFamily && click && [kind isEqual:@"cell"]) candidate[@"recordFamilyToken"] = recordFamily;
+        if (sheetDismiss && click && [kind isEqual:@"button"]) candidate[@"navigationSheetDismiss"] = @YES;
         [candidates addObject:candidate];
     }
     id children = n[@"children"];
@@ -348,7 +369,7 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
                     fmin(x+[f[2] doubleValue],r)>fmax(x,l) && fmin(y+[f[3] doubleValue],b)>fmax(y,t);
             }
             walk(child, [path stringByAppendingFormat:@"/%lu", (unsigned long)i++], screen, bundle, xml,
-                 structure, candidates, count, childEnabled, clickRegions, liveCounts, headerBack(child, children, screen), insideWeb || [kind isEqual:@"webView"], scrollRegions, childTab, family);
+                 structure, candidates, count, childEnabled, clickRegions, liveCounts, headerBack(child, children, screen), insideWeb || [kind isEqual:@"webView"], scrollRegions, childTab, family, sheetHeaderDismiss(child,n,screen));
         }
     }
     [xml appendString:@"</node>"];
@@ -363,14 +384,8 @@ static void activityHeaders(NSDictionary *node, NSArray *viewport, NSMutableSet 
         [titles addObject:label];
     for (NSDictionary *child in node[@"children"]) activityHeaders(child,viewport,titles);
 }
-static BOOL headerDismissesTitle(NSDictionary *candidate, NSString *title, NSArray *screen) {
-    NSArray *b=candidate[@"originalBounds"];
-    if (![candidate[@"role"] isEqual:@"button"] || ![candidate[@"recognition"] isEqual:@"native_role"] ||
-        ![candidate[@"clickable"] boolValue] || !numbers(b) || !numbers(screen) ||
-        [b[0] doubleValue]<[screen[0] doubleValue] || [b[0] doubleValue]-[screen[0] doubleValue]>24 ||
-        [b[1] doubleValue]-[screen[1] doubleValue]<20 || [b[1] doubleValue]-[screen[1] doubleValue]>100 ||
-        [b[2] doubleValue]-[b[0] doubleValue]>100 || [b[3] doubleValue]-[b[1] doubleValue]>60) return NO;
-    NSString *label=[str(candidate[@"label"]) lowercaseString];
+static BOOL dismissLabelMatchesTitle(NSString *label, NSString *title) {
+    label=label.lowercaseString;
     NSString *target=nil;
     for(NSString *prefix in @[@"关闭",@"返回",@"取消",@"close ",@"back to ",@"cancel "]) {
         if([label hasPrefix:prefix] && label.length>prefix.length) { target=[label substringFromIndex:prefix.length]; break; }
@@ -392,6 +407,15 @@ static BOOL headerDismissesTitle(NSDictionary *candidate, NSString *title, NSArr
         [chars removeObject:c];
     }
     return chars.count==0;
+}
+static BOOL headerDismissesTitle(NSDictionary *candidate, NSString *title, NSArray *screen) {
+    NSArray *b=candidate[@"originalBounds"];
+    if (![candidate[@"role"] isEqual:@"button"] || ![candidate[@"recognition"] isEqual:@"native_role"] ||
+        ![candidate[@"clickable"] boolValue] || !numbers(b) || !numbers(screen) ||
+        [b[0] doubleValue]<[screen[0] doubleValue] || [b[0] doubleValue]-[screen[0] doubleValue]>24 ||
+        [b[1] doubleValue]-[screen[1] doubleValue]<20 || [b[1] doubleValue]-[screen[1] doubleValue]>100 ||
+        [b[2] doubleValue]-[b[0] doubleValue]>100 || [b[3] doubleValue]-[b[1] doubleValue]>60) return NO;
+    return dismissLabelMatchesTitle(str(candidate[@"label"]),title);
 }
 static void selectedTabs(NSDictionary *node, NSArray *viewport, NSMutableSet *tabs) {
     if(![node isKindOfClass:NSDictionary.class] || !numbers(viewport))return;
@@ -461,7 +485,7 @@ static void selectedTabs(NSDictionary *node, NSArray *viewport, NSMutableSet *ta
     }
     NSMutableDictionary *liveCounts = [NSMutableDictionary dictionary];
     walk(snapshot, @"0", screen, str(bundleID), xml, structure, candidates, &count, YES,
-         [NSMutableDictionary dictionary], liveCounts, NO, NO, [NSMutableSet set], nil, nil);
+         [NSMutableDictionary dictionary], liveCounts, NO, NO, [NSMutableSet set], nil, nil, NO);
     for (NSUInteger i=0; i<candidates.count; i++) {
         NSMutableDictionary *candidate = [candidates[i] mutableCopy];
         candidate[@"liveMatchCount"] = liveCounts[candidate[@"liveIdentity"]] ?: @1;

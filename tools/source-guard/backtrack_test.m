@@ -93,6 +93,15 @@ int main(void) {
         [editorExit observePage:editor inputVisible:NO];
         NSArray *editorMask=[editorExit regionExclusionsForPage:editor atTime:76];
         NSCAssert(editorMask && [editorMask containsObject:back] && ![editorMask containsObject:click(qualified)] && [editorMask containsObject:click(first)], @"prefer title-qualified native header over ineffective edge gesture");
+        NSMutableDictionary *sheetDismiss=[button(@"Close selection",102) mutableCopy];
+        sheetDismiss[@"recognition"]=@"native_role"; sheetDismiss[@"navigationSheetDismiss"]=@YES;
+        NSDictionary *sheetPage=@{@"pageKey":@"sheet",@"activityKey":@"sheet",@"candidates":@[sheetDismiss,arrow,first,one,two]};
+        FBExplorationGuard *sheetExit=[FBExplorationGuard new];
+        [sheetExit observePage:home inputVisible:NO]; [sheetExit regionExclusionsForPage:home atTime:0];
+        [sheetExit observePage:sheetPage inputVisible:NO];
+        NSArray *sheetMask=[sheetExit regionExclusionsForPage:sheetPage atTime:76];
+        NSCAssert(sheetMask && [sheetMask containsObject:back] && ![sheetMask containsObject:click(sheetDismiss)] &&
+            [sheetMask containsObject:click(arrow)] && [sheetMask containsObject:click(one)], @"verified sheet close must precede obscured parent navigation");
         FBExplorationGuard *stall=[FBExplorationGuard new];
         [stall observePage:home inputVisible:NO]; [stall regionExclusionsForPage:home atTime:0];
         NSArray *staleRows=@[button(@"A",120),button(@"B",140),button(@"C",160),button(@"D",180)];
