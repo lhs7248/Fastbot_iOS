@@ -106,6 +106,7 @@ def measure(directory, summary):
     graph_samples = []
     graph_observations = recommendations = applied = applied_executed = 0
     decision_counts = collections.Counter()
+    visual_dismissals, recovery_reasons = collections.Counter(), collections.Counter()
     seconds = 0
     for event in events:
         kind = event.get('kind')
@@ -130,11 +131,14 @@ def measure(directory, summary):
                 area, anchor_time = tab, seconds
                 tabs.add(tab)
         elif kind == 'recovery':
+            recovery_reasons[event.get('reason') or 'unknown'] += 1
             exit_time = None
             if area is not None:
                 stays.append(seconds-anchor_time)
             area = anchor_time = None
             sequences.append([])
+        elif kind in ('visual_sheet_dismissal', 'visual_sheet_dismissal_observation'):
+            visual_dismissals[event.get('result') or 'unknown'] += 1
         elif kind == 'frontier':
             entries.update(event.get('entries', []))
             graph_observations += 1
@@ -198,6 +202,7 @@ def measure(directory, summary):
                 coarseScenes=len(scenes), instances=len(instances) if instances else None,
                 missingStructureRatio=missing/observed if observed else None, confirmedTabs=len(tabs),
                 firstEntry=first_entry, firstSwitch=first_switch, firstExit=first_exit, exitToArrival=escapes, decisions=dict(decision_counts),
+                visualSheetDismissals=dict(visual_dismissals), recoveryReasons=dict(recovery_reasons),
                 longestRegion=max(stays, default=None), curve=curve, graph=graph,
                 finalSnapshot=summary.get('finalSnapshotAvailable'), actionResults=results, coverage=coverage,
                 decisionEvidence=decision_evidence)

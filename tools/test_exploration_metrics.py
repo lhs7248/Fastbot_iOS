@@ -65,6 +65,19 @@ class ActionResultsTests(unittest.TestCase):
             self.assertEqual(graph['executedSelections'],0)
             self.assertEqual(graph['observationP95Ms'],20)
 
+    def test_visual_intervention_and_recovery_are_reported_separately(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory=Path(tmp); (directory/'exploration').mkdir()
+            events=[dict(kind='visual_sheet_dismissal',result='dispatched'),
+                    dict(kind='visual_sheet_dismissal_observation',result='observed_absent'),
+                    dict(kind='visual_sheet_dismissal',result='unverified'),
+                    dict(kind='recovery',reason='regional_escape_exhausted')]
+            (directory/'exploration/exploration.jsonl').write_text('\n'.join(map(json.dumps,events)))
+            result=measure(directory,{})
+            self.assertEqual(result['executed'],0)
+            self.assertEqual(result['visualSheetDismissals'],{'dispatched':1,'observed_absent':1,'unverified':1})
+            self.assertEqual(result['recoveryReasons'],{'regional_escape_exhausted':1})
+
 
 if __name__ == '__main__':
     unittest.main()
