@@ -726,6 +726,26 @@ static NSString *sceneKey(NSDictionary *page) {
 }
 - (NSArray *)forwardSelectionExclusionsForCandidates:(NSArray *)candidates {
     NSMutableArray *excluded = [[self selectionExclusionsForCandidates:candidates] mutableCopy];
+    NSMutableSet *nativeOperations=[NSMutableSet set];
+    BOOL untriedNative=NO;
+    for(NSDictionary *c in candidates) {
+        if (![c[@"clickable"] boolValue] || ![c[@"recognition"] isEqual:@"native_role"] ||
+            [c[@"editable"] boolValue] || [c[@"secure"] boolValue] || c[@"navigationTabID"] || [self navigationCandidate:c]) continue;
+        NSDictionary *op=operation(@{@"act":@"CLICK",@"pos":c[@"bounds"] ?: @[]});
+        if(!op) continue;
+        [nativeOperations addObject:op];
+        NSString *pair=[self keyFor:op fingerprint:self.fingerprint];
+        if(![excluded containsObject:op] && ![self.effectiveRoutes containsObject:pair] && !self.noEffects[pair] &&
+            !self.transientRejections[pair] && ![self.semanticAttempts[[self semanticKey:op candidates:candidates] ?: @""] unsignedIntegerValue]) untriedNative=YES;
+    }
+    // Favor actual native controls over heuristic text targets while evidence
+    // is still available. Reuse still chooses among the native operations;
+    // after they have been tried, inferred entries become eligible again.
+    if(untriedNative) for(NSDictionary *c in candidates) {
+        if(![c[@"recognition"] isEqual:@"inferred_label"] || ![c[@"clickable"] boolValue]) continue;
+        NSDictionary *op=operation(@{@"act":@"CLICK",@"pos":c[@"bounds"] ?: @[]});
+        if(op && ![nativeOperations containsObject:op] && ![excluded containsObject:op]) [excluded addObject:op];
+    }
     BOOL otherActions = NO;
     for (NSDictionary *c in candidates) {
         if (c[@"navigationTabID"] || [self navigationCandidate:c]) continue;

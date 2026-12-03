@@ -114,6 +114,16 @@ int main(void) {
             if(i<3) NSCAssert(!mask,@"a few unchanged actions must not terminate a fresh region");
             else NSCAssert(mask && [stall.regionDecision isEqual:@"cycle"],@"four confirmed no-change actions trigger early regional exit");
         }
+        FBExplorationGuard *nativeFirst=[FBExplorationGuard new];
+        NSMutableDictionary *native=[button(@"Native entry",220) mutableCopy], *inferred=[button(@"Uncertain entry",250) mutableCopy];
+        native[@"recognition"]=@"native_role"; native[@"role"]=@"button";
+        inferred[@"recognition"]=@"inferred_label"; inferred[@"role"]=@"staticText";
+        NSArray *mixed=@[native,inferred];
+        observe(nativeFirst,@"mixed",mixed);
+        NSArray *nativeFirstMask=[nativeFirst forwardSelectionExclusionsForCandidates:mixed];
+        NSCAssert(![nativeFirstMask containsObject:click(native)] && [nativeFirstMask containsObject:click(inferred)],@"untried native control gets priority over uncertain label");
+        [nativeFirst recordAction:click(native) executed:YES reason:@""]; observe(nativeFirst,@"mixed",mixed);
+        NSCAssert(![[nativeFirst forwardSelectionExclusionsForCandidates:mixed] containsObject:click(inferred)],@"inferred entry is released after native trial, never permanently blocked");
         FBExplorationGuard *interruptedStall=[FBExplorationGuard new];
         [interruptedStall observePage:home inputVisible:NO]; [interruptedStall regionExclusionsForPage:home atTime:0];
         [interruptedStall observePage:stalePage inputVisible:NO]; [interruptedStall regionExclusionsForPage:stalePage atTime:1];
