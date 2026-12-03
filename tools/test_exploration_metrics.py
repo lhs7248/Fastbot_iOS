@@ -1,0 +1,38 @@
+import unittest
+
+from exploration_metrics import action_results
+from exploration_compare import compare
+
+
+class ActionResultsTests(unittest.TestCase):
+    def test_comparison_does_not_promote_incomplete_run(self):
+        baseline = dict(effectiveSeconds=600, executed=100, coarseScenes=20, loopRatio=.4)
+        candidate = dict(effectiveSeconds=320, executed=110, coarseScenes=30, loopRatio=.1)
+        result = compare(baseline, candidate)
+        self.assertFalse(result['equalDuration'])
+        self.assertIsNone(result['delta']['coarseScenes'])
+        self.assertIsNone(result['delta']['confirmedTabs'])
+
+    def test_rejected_and_interrupted_actions_never_receive_transitions(self):
+        action = dict(kind='action', act='CLICK', beforeFingerprint='a')
+        events = [dict(action, executed=False, reason='target_stale_or_not_hittable'),
+                  dict(kind='frontier', confirmedEntry='a/CLICK/x', scene='b'),
+                  dict(action, executed=True), dict(kind='recovery'),
+                  dict(kind='action_effect', effect='changed', beforeFingerprint='a', act='CLICK')]
+        result = action_results(events)
+        self.assertEqual(result['outcomes'], {'STALE': 1, 'INTERRUPTED': 1})
+        self.assertEqual(result['confirmedTransitions'], 0)
+
+    def test_effect_and_verified_arrival_are_distinct(self):
+        action = dict(kind='action', executed=True, act='CLICK', beforeFingerprint='a')
+        events = [action, dict(kind='action_effect', effect='changed', act='CLICK', beforeFingerprint='a'),
+                  action, dict(kind='action_effect', effect='changed', act='CLICK', beforeFingerprint='a'),
+                  dict(kind='frontier', confirmedEntry='a/CLICK/x', scene='b'), action,
+                  dict(kind='action_effect', effect='no_observable_change', act='CLICK', beforeFingerprint='a')]
+        result = action_results(events)
+        self.assertEqual(result['outcomes'], {'SUCCESS': 1, 'TRANSITION': 1, 'NO_CHANGE': 1})
+        self.assertEqual(result['confirmedTransitions'], 1)
+
+
+if __name__ == '__main__':
+    unittest.main()
