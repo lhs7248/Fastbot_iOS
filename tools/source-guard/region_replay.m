@@ -97,6 +97,9 @@ int main(int argc, const char **argv) {
         }
         NSCAssert(graphFrames && [shadow.summary isEqual:frontier.summary], @"same recorded transitions");
         NSLog(@"usable archived snapshots %lu, missing or mismatched %lu", (unsigned long)graphFrames, (unsigned long)(actions-graphFrames));
+        NSDictionary *coverage = shadow.summary;
+        NSLog(@"replayed exact operations=%@ entry families=%@ record operations=%@ record families=%@ confirmed families=%@",
+              coverage[@"entries"],coverage[@"entryFamilies"],coverage[@"recordOperations"],coverage[@"recordFamilies"],coverage[@"reachedFamilies"]);
         NSLog(@"legacy frames without exact structureToken: %lu", (unsigned long)missing);
         NSLog(@"actions=%lu exit windows=%lu cycle windows=%lu", (unsigned long)actions,(unsigned long)exits,(unsigned long)cycles);
         NSCAssert(exits && cycles, @"expected both exit and loop evidence");
