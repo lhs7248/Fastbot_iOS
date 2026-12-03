@@ -26,6 +26,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
 @property(nonatomic, strong) NSMutableSet *scenes, *tabs, *arrivals, *windows;
 @property(nonatomic, strong) NSMutableSet *moduleAnchors;
 @property(nonatomic, strong) NSMutableSet *knownFamilies;
+@property(nonatomic, strong) NSMutableSet *familyTransitions;
 @property(nonatomic, copy) NSString *headerToken;
 @property(nonatomic) NSUInteger sequence, deviations, visits, actions, loops, windowIndex, flatWindows;
 @property(nonatomic) double now, started, since, gain, suspendedUntil, retestSeconds;
@@ -50,6 +51,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
         _tabs = [NSMutableSet set];
         _moduleAnchors = [NSMutableSet set];
         _knownFamilies = [NSMutableSet set];
+        _familyTransitions = [NSMutableSet set];
         _totals = [NSMutableDictionary dictionary];
         _windows = [NSMutableSet set];
         _confirmedScenes = [NSMutableSet set];
@@ -181,8 +183,12 @@ static void increment(NSMutableDictionary *row, NSString *key) {
         }
         edge = [@{@"entry":key, @"source":entry[@"source"], @"target":self.scene} mutableCopy];
         self.edges[edgeID] = edge;
-        self.gain += 2;
-        [self.windows addObject:@"edge"];
+        NSString *familyTransition = [entry[@"family"] stringByAppendingFormat:@">%@",self.scene];
+        if (self.familyTransitions.count < 4096 && ![self.familyTransitions containsObject:familyTransition]) {
+            [self.familyTransitions addObject:familyTransition];
+            self.gain += 2;
+            [self.windows addObject:@"edge"];
+        }
     }
     increment(edge, @"success");
     edge[@"seconds"] = @([edge[@"seconds"] doubleValue] + MAX(.01,self.now-[pending[@"time"] doubleValue]));
@@ -267,7 +273,8 @@ static void increment(NSMutableDictionary *row, NSString *key) {
                            @"safe":@(c[@"navigationTabID"] != nil || [act hasPrefix:@"SCROLL_"])} mutableCopy];
                 if (c[@"navigationTabID"]) entry[@"tab"] = c[@"entryToken"];
                 NSString *recordFamily = [act isEqual:@"CLICK"] ? c[@"recordFamilyToken"] : nil;
-                entry[@"family"] = recordFamily.length ? [NSString stringWithFormat:@"%@/CLICK/record:%@",self.scene,recordFamily] : key;
+                entry[@"family"] = entry[@"tab"] ? [@"tab/" stringByAppendingString:entry[@"tab"]] :
+                    recordFamily.length ? [NSString stringWithFormat:@"%@/CLICK/record:%@",self.scene,recordFamily] : key;
                 entry[@"recordFamily"] = @(recordFamily.length > 0);
                 self.entries[key] = entry;
                 if (![blockedOperations containsObject:op]) ++added;
@@ -384,6 +391,16 @@ static void increment(NSMutableDictionary *row, NSString *key) {
         }
     }
     NSMutableDictionary *areas = [NSMutableDictionary dictionary];
+    // Aggregate evidence across exact operations in the same inferred family.
+    // This table only affects coverage and target priority; UTG edges stay exact.
+    NSMutableDictionary *familyState = [NSMutableDictionary dictionary];
+    for (NSDictionary *entry in self.entries.allValues) {
+        NSString *family = entry[@"family"];
+        NSUInteger flags = [familyState[family] unsignedIntegerValue];
+        if ([entry[@"attempts"] unsignedIntegerValue]) flags |= 1;
+        if ([entry[@"arrivals"] unsignedIntegerValue] || (entry[@"tab"] && [self.arrivals containsObject:entry[@"tab"]])) flags |= 2;
+        familyState[family] = @(flags);
+    }
     BOOL adaptive = [self.policy isEqual:@"adaptive"];
     BOOL pressure = adaptive && [self.allocation isEqual:@"pressure"];
     self.reachableUntried = 0;
@@ -395,16 +412,24 @@ static void increment(NSMutableDictionary *row, NSString *key) {
         if (!cost[source] || ![self available:entry] || ([source isEqual:self.scene] && !self.visible[key])) continue;
         NSMutableDictionary *group = areas[area];
         if (!group) areas[area] = group = [NSMutableDictionary dictionary];
-        increment(group, @"total");
-        BOOL novel = ![entry[@"arrivals"] integerValue];
-        if (novel) increment(group, @"unreached");
-        if (![entry[@"attempts"] integerValue]) { increment(group, @"untried"); self.reachableUntried++; }
+        NSString *family = entry[@"family"];
+        NSUInteger flags = [familyState[family] unsignedIntegerValue];
+        BOOL novel = !(flags & 2);
+        NSMutableSet *groupFamilies = group[@"families"];
+        if (!groupFamilies) group[@"families"] = groupFamilies = [NSMutableSet set];
+        if (![groupFamilies containsObject:family]) {
+            [groupFamilies addObject:family];
+            increment(group, @"total");
+            if (novel) increment(group, @"unreached");
+            if (!(flags & 1)) { increment(group, @"untried"); self.reachableUntried++; }
+        }
         BOOL anomaly = retest && ([self.liveHints containsObject:key] || [self.history[@"retest"] containsObject:key]) &&
             [entry[@"arrivals"] integerValue] > 0;
         if (pressure ? novel : !novel) continue;
         if (![entry[@"safe"] boolValue] && [self.scene isEqual:source]) continue;
         double historic = [self.history[@"verified"] containsObject:key] && entry[@"arrivals"] ? .1 : 0;
-        double priority = historic + (anomaly ? 1000 : 0) + (novel ? 20 : 0) -
+        BOOL newTab = entry[@"tab"] && ![self.arrivals containsObject:entry[@"tab"]];
+        double priority = historic + (anomaly ? 1000 : 0) + (novel ? 20 : 0) + (newTab ? 20 : 0) -
             [cost[source] doubleValue] - [entry[@"attempts"] doubleValue];
         if (!group[@"target"] || priority > [group[@"priority"] doubleValue]) {
             group[@"priority"] = @(priority);
@@ -423,7 +448,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
         double l = [stats[@"loopRate"] doubleValue], c = MIN(1,[cost[source] doubleValue]/45);
         double bonus = .4 * sqrt(log(1+self.visits)/(1+n));
         double score = q + bonus + .6*u - .5*l - .3*c;
-        double rank = [self.policy isEqual:@"adaptive"] ? score : [g[@"untried"] doubleValue] - c;
+        double rank = score;
         if ([g[@"anomaly"] boolValue]) rank += 1000;
         if (best && ([best[@"rank"] doubleValue] > rank ||
                      ([best[@"rank"] doubleValue] == rank && tieOrder(best[@"target"]) <= tieOrder(target)))) continue;
@@ -431,7 +456,8 @@ static void increment(NSMutableDictionary *row, NSString *key) {
         NSDictionary *first = route.firstObject;
         NSMutableDictionary *plan = [@{@"target":target, @"path":route, @"step":first[@"entry"] ?: target,
             @"confidence":confidence[source], @"seconds":cost[source], @"rank":@(rank), @"score":@(score),
-            @"Q":@(q), @"bonus":@(bonus), @"U":@(u), @"L":@(l), @"C":@(c), @"retest":g[@"anomaly"]} mutableCopy];
+            @"Q":@(q), @"bonus":@(bonus), @"U":@(u), @"L":@(l), @"C":@(c), @"retest":g[@"anomaly"],
+            @"reachableFamilies":g[@"total"] ?: @0, @"unreachedFamilies":g[@"unreached"] ?: @0} mutableCopy];
         if (first) plan[@"expected"] = first[@"target"];
         best = plan;
     }
@@ -482,7 +508,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
     for (NSDictionary *e in self.entries.allValues) {
         if ([e[@"blocked"] boolValue] && !e[@"attempts"]) continue;
         [families addObject:e[@"family"]];
-        if (e[@"arrivals"]) [reachedFamilies addObject:e[@"family"]];
+        if (e[@"arrivals"] || (e[@"tab"] && [self.arrivals containsObject:e[@"tab"]])) [reachedFamilies addObject:e[@"family"]];
         if ([e[@"recordFamily"] boolValue]) { [recordFamilies addObject:e[@"family"]]; ++recordOperations; }
         ++discovered;
         if (e[@"arrivals"]) ++reached;

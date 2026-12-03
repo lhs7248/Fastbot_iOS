@@ -67,6 +67,18 @@ int main(void) {
         NSMutableDictionary *list = [root(@"a",NO) mutableCopy];
         NSDictionary *scroll = @{@"entryToken":@"list",@"scrollable":@YES,@"scrollDirections":@[@"SCROLL_TOP_DOWN"],
                                  @"bounds":@[@0,@100,@300,@450],@"originalBounds":@[@0,@100,@300,@450]};
+        NSMutableDictionary *rowWithScroll=[rowPage mutableCopy];
+        rowWithScroll[@"candidates"]=@[rowA,rowB,scroll];
+        NSDictionary *familyPlan=[familyGraph observe:rowWithScroll blocked:@[] time:5][@"plan"];
+        NSCAssert([familyPlan[@"reachableFamilies"] isEqual:@2] && [familyPlan[@"unreachedFamilies"] isEqual:@1], @"area score counts families, not repeated rows");
+        NSCAssert(fabs([familyPlan[@"U"] doubleValue]-.5)<.00001, @"unreached ratio uses deduplicated families");
+        NSCAssert([familyPlan[@"rank"] isEqual:familyPlan[@"score"]], @"regional score uses normalized UCB for passive and active policies");
+        FBExplorationGraph *tabFamilyGraph = [[FBExplorationGraph alloc] initWithPolicy:@"shadow" history:nil];
+        NSMutableDictionary *tabLayout = [root(@"a",NO) mutableCopy];
+        [tabFamilyGraph observe:tabLayout blocked:@[] time:0];
+        tabLayout[@"structureToken"]=@"a-other-layout";
+        NSDictionary *tabLayoutEvent=[tabFamilyGraph observe:tabLayout blocked:@[] time:1];
+        NSCAssert([tabLayoutEvent[@"added"] isEqual:@1] && [tabLayoutEvent[@"addedFamilies"] isEqual:@0], @"one tab family survives source layout changes");
         list[@"candidates"] = [list[@"candidates"] arrayByAddingObject:scroll];
         [scrollGraph observe:list blocked:@[] time:0];
         [scrollGraph record:@{@"act":@"SCROLL_TOP_DOWN",@"pos":scroll[@"bounds"]} executed:YES reason:@"" time:1 planned:NO];
