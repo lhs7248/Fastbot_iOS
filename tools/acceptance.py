@@ -332,7 +332,7 @@ def ios_acceptance(config, report, monitor, performance):
     result = evaluate(dict(platform='ios', run_id=r.get('run_id'),
         profile=('monkey' if monkey else
                  'business_readonly' if profile and c.get('read_only') is True else 'context_only'),
-        configured=dict(seconds=c.get('minutes') * 60 if count(c.get('minutes')) else None,
+        configured=dict(seconds=c.get('segment_seconds', c.get('minutes') * 60 if count(c.get('minutes')) else None),
                         idle_seconds=c.get('novelty_seconds'), minimum_pages=profile.get('min_business_pages'),
                         minimum_details=profile.get('min_distinct_details'), require_catalogue=profile.get('require_catalogue'),
                         blocked_modules=c.get('blocked_modules'), read_only=c.get('read_only')),
@@ -354,7 +354,6 @@ def ios_acceptance(config, report, monitor, performance):
     result['gates']['cleanup']['scope'] = 'owned host processes only; not device environment restoration'
     result['gates']['stability'].update(scope='JS/XCTest and observed OS reports; absence does not exclude delayed/unreported terminations or Jetsam',
                                        native_crash_status=observed(native_observation)['status'], native_evidence=native)
-    result['runtime_observations']=dict(javascript_and_xctest=observed(js_observation), native_crash=observed(native_observation))
     if monkey:
         result['gates']['stability']['target_log_observation'] = ('no_target_logs_observed' if quiet else monitor.get('status', 'unavailable'))
     return result

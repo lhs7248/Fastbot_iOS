@@ -78,10 +78,19 @@ MUTATION_WORDS = ('取消订单',
 
 def load_settings(values):
     if not isinstance(values,dict):raise ValueError('configuration must be an object')
-    allowed={'collection_minutes','preserve_process','cpu_required','device','bundle_id','process','team','pmd','minutes','throttle','sample_interval','memory_growth_rate','memory_growth_ratio','engine','read_only','allowed_labels','blocked_modules','novelty_seconds','business_profile','monkey'}
+    allowed={'memory_context','exploration_policy','collection_minutes','preserve_process','cpu_required','device','bundle_id','process','team','pmd','minutes','throttle','sample_interval','memory_growth_rate','memory_growth_ratio','engine','read_only','allowed_labels','blocked_modules','novelty_seconds','business_profile','monkey'}
     if set(values)-allowed:raise ValueError('unknown configuration keys: '+', '.join(sorted(set(values)-allowed)))
     result={'preserve_process':False,'cpu_required':True,'read_only':True,'allowed_labels':[],'blocked_modules':[],'novelty_seconds':180,'minutes':10,'throttle':300,'sample_interval':5,'memory_growth_rate':None,'memory_growth_ratio':None,**values}
     result.setdefault('engine','source')
+    policy = result.setdefault('exploration_policy', 'baseline')
+    if policy not in ('baseline', 'region', 'shadow', 'frontier', 'adaptive'):
+        raise ValueError('invalid exploration policy')
+    if policy != 'baseline' and not result.get('monkey'):
+        raise ValueError('exploration policy requires generic source Monkey')
+    context = result.get('memory_context')
+    if context is not None and (policy != 'adaptive' or not isinstance(context,str) or
+                               not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',context)):
+        raise ValueError('memory context requires adaptive and a non-sensitive opaque identifier')
     if result['engine'] not in ('source','legacy'):raise ValueError('engine must be source or legacy')
     if type(result.get('monkey', False)) is not bool:
         raise ValueError('monkey must be boolean')
@@ -138,7 +147,7 @@ def resolve_cli_settings(root, args):
     if not isinstance(values, dict):
         raise ValueError('configuration must be an object')
     overrides = {key: value for key, value in vars(args).items()
-                 if value is not None and key not in ('dry_run', 'config', 'live_report')}
+                 if value is not None and key not in ('dry_run', 'config', 'live_report', 'photo_access')}
     if args.bundle_id is not None and args.config is None and args.read_only is not True and args.engine != 'legacy':
         # Reuse only host setup. A different app must not inherit the previous
         # app's executable, business profile or safety policy.
@@ -174,6 +183,9 @@ def make_commands(root,state,results,settings):
         run.insert(run.index('--run'), '--allow-quiet-target')
     env={'BUNDLEID':settings['bundle_id'],'duration':str(settings['minutes']),'throttle':str(settings['throttle']), 'FASTBOT_RUN_ID':results.name}
     env.update(FASTBOT_READ_ONLY='1' if settings.get('read_only',True) else '0', FASTBOT_ALLOWED_LABELS=json.dumps(settings.get('allowed_labels',[]),ensure_ascii=False), FASTBOT_BLOCKED_MODULES=json.dumps(settings.get('blocked_modules',[]),ensure_ascii=False), FASTBOT_NOVELTY_SECONDS=str(settings.get('novelty_seconds',180)))
+    env.update(FASTBOT_HISTORY='', FASTBOT_SECONDS=str(settings.get('segment_seconds', settings['minutes']*60)))
+    env['FASTBOT_EXPLORATION_POLICY'] = settings.get('exploration_policy', 'baseline')
+    env['FASTBOT_PHOTO_ACCESS'] = settings.get('photo_access', 'manual')
     env['FASTBOT_PRESERVE_PROCESS']='1' if settings.get('preserve_process') else '0'
     env["FASTBOT_BUSINESS_PROFILE"]=json.dumps(settings["business_profile"],ensure_ascii=False) if "business_profile" in settings else ""
     return build,run,env
@@ -274,6 +286,8 @@ def run_measurement(root, results, settings, run, env, cwd):
                'monitorReport': str(results/'monitor/report.json'), 'results': str(results)}
     if settings.get('monkey'):
         summary['mode'] = 'monkey'
+        summary['explorationPolicy'] = settings.get('exploration_policy','baseline')
+        summary['appVersion'] = settings.get('app_version')
     code = 1
     from native_crash import snapshot as native_snapshot, finish as finish_native
     native_baseline = None
@@ -307,7 +321,11 @@ def run_measurement(root, results, settings, run, env, cwd):
             monitor = subprocess.Popen(run, cwd=cwd, env=env, start_new_session=True, pass_fds=inherited_device_fds(env))
             if has_live_report:
                 live_report_state(results, phase='running')
-            code = monitor.wait()
+            if settings.get('exploration_policy') == 'adaptive':
+                from adaptive_exploration import wait_with_feedback
+                code = wait_with_feedback(monitor, results, settings, inherited_device_fds(env))
+            else:
+                code = monitor.wait()
             summary['workloadEndedAt']=now()
             if has_live_report:
                 phase = 'observation_only' if 'collection_minutes' in settings and code != 130 else 'finalizing'
@@ -370,6 +388,10 @@ def run_measurement(root, results, settings, run, env, cwd):
                 if code == 0 and (summary['exploration'].get('evidenceStatus') != 'complete' or summary['exploration'].get('completed') is not True or ('business_profile' in settings and quality.get('passed') is not True)): code = 7
                 summary['exitCode']=code
                 summary['explorationReport'] = str(results/'exploration/summary.json')
+                if settings.get('monkey'):
+                    from exploration_metrics import measure
+                    summary['explorationMetrics'] = measure(results, summary['exploration'])
+                    (results/'exploration/metrics.json').write_text(json.dumps(summary['explorationMetrics'],indent=2))
             except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
                 summary['explorationEvidenceError'] = str(exc)
                 if code == 0: code = 7
@@ -445,11 +467,18 @@ def main():
     p.add_argument('--read-only',action=argparse.BooleanOptionalAction,default=None)
     p.add_argument('--novelty-seconds',type=int)
     p.add_argument('--config',type=Path)
+    p.add_argument('--exploration-policy', choices=['baseline', 'region', 'shadow', 'frontier', 'adaptive'])
+    p.add_argument('--memory-context', help='Opaque account/permission test-environment identifier; omitted means no cross-run memory')
+    p.add_argument('--photo-access', choices=['manual', 'full'], default='manual',
+                   help='Grant full library access only on the target app’s system photo prompt')
     p.add_argument('--live-report',action='store_true',help='Print a loopback link for this run’s live and final reports')
     p.add_argument('--dry-run',action='store_true',help='Print resolved commands without changing files or devices')
     a=p.parse_args()
     try:
         settings=resolve_cli_settings(root,a)
+        if a.photo_access == 'full' and (settings.get('read_only', True) or settings['engine'] != 'source'):
+            p.error('--photo-access full requires a non-read-only source run')
+        settings['photo_access'] = a.photo_access
     except (ValueError,OSError) as e:p.error(str(e))
     state=root/'.fastbot';build_state=engine_state(state,settings['engine']);workspace=build_state/'workspace'
     stamp=datetime.datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:6]
@@ -500,6 +529,27 @@ def main():
         if settings.get('monkey'):
             verify_media_policy(build_state/'DerivedData/Build/Products',results)
         # Collect performance before the log monitor starts Fastbot and launches the target.
+        if settings.get('exploration_policy') == 'adaptive':
+            from adaptive_exploration import run_segments, installed_version
+            try:
+                settings['app_version'] = installed_version(settings, device_lock.inherited_fds)
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+                settings['app_version'] = None
+            def execute_segment(current, segment_env, remaining):
+                segment = dict(settings, segment_seconds=remaining)
+                pin_inputs(root, current, segment)
+                if current != results:
+                    shutil.copy2(results/'media-policy.json', current/'media-policy.json')
+                _, workload, _ = make_commands(root, build_state, current, segment)
+                return run_measurement(root, current, segment, workload, segment_env, workspace)
+            result = run_segments(root, results, settings, env, execute_segment)
+            from performance.report import generate_report
+            try:
+                generate_report(results)
+            except Exception as error:
+                print('Segment report refresh failed: '+str(error), file=sys.stderr)
+                return result or 7
+            return result
         return run_measurement(root, results, settings, run, env, workspace)
     except (OSError,RuntimeError,ValueError) as e:
         write_startup_failure(results,settings,1,str(e))

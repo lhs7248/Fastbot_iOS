@@ -234,6 +234,16 @@ def render(root,platform,run,summary=None,rows=None):
     reason='；'.join(filter(None,['未通过门槛：'+', '.join(failed) if failed else '', '缺失门槛：'+', '.join(missing) if missing else '',str(run.get('error',''))]))
     overview='<section aria-label="测试总览"><div class="verdict '+('passed' if status=='passed' else 'warning')+'"><strong>'+esc(verdict)+'</strong><p>'+esc(reason or '仅代表本轮配置和可观测证据范围；不等于全部业务正确或性能基准通过。')+'</p></div><div class="metric-grid">'+''.join('<div class="metric-card"><strong>'+esc(value)+'</strong><span>'+esc(label)+'</span></div>' for label,value in overview_cards)+'</div><p>系统故障0只表示本轮支持范围内未发现候选；缺失证据显示未评估。内存基线为首个进程段前最多5个有效点的均值，峰值非瞬时峰值。CPU数值不代表性能达标。采样窗口可能包含准备与收尾，区别于实际原生探索时长。</p></section>'
     page+=overview
+    if platform=='ios' and run.get('explorationMetrics'):
+        metrics=run['explorationMetrics']
+        graph=metrics.get('graph') or {}
+        ledger=read(root/'segments.json',{})
+        page+='<h2>探索收益与分段验收</h2>'
+        if ledger:
+            page+='<p>累计有效 '+formatted(ledger.get('effectiveSeconds'),' 秒',2)+' / '+formatted(ledger.get('requestedSeconds'),' 秒')+' · 故障段 '+str(sum(bool(x.get('crash')) for x in ledger.get('segments',[])))+'。续跑保留原有故障，以下覆盖仅对应当前段。</p>'
+        page+='<p>确认 Tab '+formatted(metrics.get('confirmedTabs'))+' · 可比粗粒度场景 '+formatted(metrics.get('coarseScenes'))+' · 已达入口 '+formatted(graph.get('reached'))+' / '+formatted(graph.get('entries'))+' · 循环动作 '+formatted(metrics.get('loops'))+' / '+formatted(metrics.get('executed'))+'</p>'
+        details={'metrics':metrics,'segments':ledger,'retest':read(root/'retest-evidence.json',{})}
+        page+='<details><summary>覆盖曲线、退出、分段证据与复测</summary><pre>'+esc(json.dumps(details,ensure_ascii=False,indent=2))+'</pre></details>'
     if platform=='ios' and run.get('collection'):
         page+='<p class="note">探索结束后的 observation_only 仅为系统采样，不计为业务长压通过；JS 监控随探索结束。</p>'
     page+='<h2>环境、配置与验收</h2><p>设备 '+esc(device)+' · 应用 '+esc(app)+' · 实际时长 '+esc(seconds)+' 秒 · 验收 '+esc(status)+'</p><details><summary>查看完整环境、配置与验收详情</summary><pre>'+esc(json.dumps(environment,ensure_ascii=False,indent=2))+'</pre></details>'
