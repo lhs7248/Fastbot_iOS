@@ -88,9 +88,14 @@ int main(void) {
         [keyboardExit regionExclusionsForPage:home atTime:0];
         [keyboardExit observePage:nativeDeep inputVisible:YES];
         NSCAssert(![keyboardExit keyboardExitExclusionsForPage:nativeDeep atTime:20], @"keyboard must not interrupt fresh exploration");
-        NSArray *keyboardMask=[keyboardExit keyboardExitExclusionsForPage:nativeDeep atTime:76];
+        [keyboardExit observePage:deep inputVisible:NO];
+        [keyboardExit regionExclusionsForPage:deep atTime:40];
+        [keyboardExit observePage:nativeDeep inputVisible:YES];
+        // An open keyboard can make a single stale-target lookup take several seconds.
+        // Reserve an earlier exit window before the 90-second regional deadline.
+        NSArray *keyboardMask=[keyboardExit keyboardExitExclusionsForPage:nativeDeep atTime:45];
         NSCAssert(keyboardMask && [keyboardMask containsObject:back] && ![keyboardMask containsObject:click(arrow)] && [keyboardMask containsObject:click(first)], @"expired region can use verified return with keyboard visible");
-        NSCAssert(![keyboardExit keyboardExitExclusionsForPage:nativeDeep atTime:77], @"same keyboard page must not be repeatedly forced");
+        NSCAssert(![keyboardExit keyboardExitExclusionsForPage:nativeDeep atTime:46], @"same keyboard page must not be repeatedly forced");
         FBExplorationGuard *fork = [FBExplorationGuard new];
         NSMutableDictionary *same = [first mutableCopy];
         same[@"bounds"] = second[@"bounds"];

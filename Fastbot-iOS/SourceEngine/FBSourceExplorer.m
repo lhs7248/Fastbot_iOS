@@ -744,7 +744,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     continue;
                 }
                 if (regionEligible && regionEnabled && inputVisible && !regionExit &&
-                    [guard regionNeedsExitAtTime:CACurrentMediaTime()] && CACurrentMediaTime() >= nextKeyboardDismissal) {
+                    [guard keyboardRegionNeedsExitAtTime:CACurrentMediaTime()] && CACurrentMediaTime() >= nextKeyboardDismissal) {
                     nextKeyboardDismissal = CACurrentMediaTime()+10;
                     __block BOOL dismissed = NO;
                     BOOL inspected = FBPerformTargetOperation(testCase,app,^{

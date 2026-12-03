@@ -17,6 +17,7 @@ NS_ASSUME_NONNULL_BEGIN
 // Update the region budget from the current complete foreground observation.
 - (nullable NSArray *)regionExclusionsForPage:(NSDictionary *)page atTime:(NSTimeInterval)now;
 - (BOOL)regionNeedsExitAtTime:(NSTimeInterval)now;
+- (BOOL)keyboardRegionNeedsExitAtTime:(NSTimeInterval)now;
 - (nullable NSArray *)keyboardExitExclusionsForPage:(NSDictionary *)page atTime:(NSTimeInterval)now;
 @property(nonatomic, readonly, nullable) NSString *regionDecision;
 @property(nonatomic, readonly) NSString *regionScene;

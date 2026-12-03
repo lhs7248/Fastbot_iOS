@@ -503,9 +503,15 @@ static NSString *sceneKey(NSDictionary *page) {
          (now-self.regionStart >= 45 && now-self.lastNovelty >= 15) ||
          (now-self.lastNovelty >= 15 && [self repeatingScenes]));
 }
+- (BOOL)keyboardRegionNeedsExitAtTime:(NSTimeInterval)now {
+    // Keyboard-obscured controls can require several bounded lookup attempts.
+    // Reserve recovery time rather than spending the full normal region window.
+    return [self regionNeedsExitAtTime:now] ||
+        (self.regionScenes && now >= self.nextExitRetry && now-self.regionStart >= 45);
+}
 - (NSArray *)keyboardExitExclusionsForPage:(NSDictionary *)page atTime:(NSTimeInterval)now {
     self.regionDecision=nil; self.navigationOutcome=nil; self.cooldownHits=0;
-    if (![self regionNeedsExitAtTime:now]) return nil;
+    if (![self keyboardRegionNeedsExitAtTime:now]) return nil;
     NSString *scene = [s(page[@"structureToken"]) length] ? page[@"structureToken"] : sceneKey(page);
     if ([self.lastKeyboardExitScene isEqual:scene] && now-self.lastKeyboardExitAt<15) return nil;
     NSArray *candidates = page[@"candidates"] ?: @[];
