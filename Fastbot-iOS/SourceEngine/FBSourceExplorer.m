@@ -351,6 +351,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
     NSString *stopReason = @"time_budget";
     NSString *strategy = env[@"FASTBOT_EXPLORATION_POLICY"] ?: @"baseline";
     BOOL regionEnabled = [@[@"region", @"shadow", @"frontier", @"adaptive"] containsObject:strategy];
+    guard.nativePriorityEnabled = [@[@"frontier",@"adaptive"] containsObject:strategy];
     FBExplorationGraph *graph = nil;
     if ([@[@"shadow", @"frontier", @"adaptive"] containsObject:strategy] && !policy.readOnly)
     {

@@ -120,6 +120,8 @@ int main(void) {
         inferred[@"recognition"]=@"inferred_label"; inferred[@"role"]=@"staticText";
         NSArray *mixed=@[native,inferred];
         observe(nativeFirst,@"mixed",mixed);
+        NSCAssert(![[nativeFirst forwardSelectionExclusionsForCandidates:mixed] containsObject:click(inferred)],@"baseline selection remains unchanged");
+        nativeFirst.nativePriorityEnabled=YES;
         NSArray *nativeFirstMask=[nativeFirst forwardSelectionExclusionsForCandidates:mixed];
         NSCAssert(![nativeFirstMask containsObject:click(native)] && [nativeFirstMask containsObject:click(inferred)],@"untried native control gets priority over uncertain label");
         [nativeFirst recordAction:click(native) executed:YES reason:@""]; observe(nativeFirst,@"mixed",mixed);

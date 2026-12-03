@@ -726,6 +726,7 @@ static NSString *sceneKey(NSDictionary *page) {
 }
 - (NSArray *)forwardSelectionExclusionsForCandidates:(NSArray *)candidates {
     NSMutableArray *excluded = [[self selectionExclusionsForCandidates:candidates] mutableCopy];
+    if(self.nativePriorityEnabled) {
     NSMutableSet *nativeOperations=[NSMutableSet set];
     BOOL untriedNative=NO;
     for(NSDictionary *c in candidates) {
@@ -745,6 +746,7 @@ static NSString *sceneKey(NSDictionary *page) {
         if(![c[@"recognition"] isEqual:@"inferred_label"] || ![c[@"clickable"] boolValue]) continue;
         NSDictionary *op=operation(@{@"act":@"CLICK",@"pos":c[@"bounds"] ?: @[]});
         if(op && ![nativeOperations containsObject:op] && ![excluded containsObject:op]) [excluded addObject:op];
+    }
     }
     BOOL otherActions = NO;
     for (NSDictionary *c in candidates) {

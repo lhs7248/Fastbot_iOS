@@ -27,6 +27,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) BOOL protectingArrival;
 // Scope exit decisions to complete foreground Monkey observations.
 @property(nonatomic, readonly) BOOL hasObservedParent;
+@property(nonatomic) BOOL nativePriorityEnabled;
 - (BOOL)hasForwardActionForCandidates:(NSArray *)candidates;
 - (nullable NSArray *)exhaustedExitExclusionsForCandidates:(NSArray *)candidates;
 - (NSArray *)forwardSelectionExclusionsForCandidates:(NSArray *)candidates;
