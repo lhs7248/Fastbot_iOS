@@ -53,6 +53,14 @@
             value = "${throttle}"
             isEnabled = "YES">
          </EnvironmentVariable>
+         <EnvironmentVariable key = "FASTBOT_HISTORY" value = "${FASTBOT_HISTORY}" isEnabled = "YES">
+         </EnvironmentVariable>
+         <EnvironmentVariable key = "FASTBOT_SECONDS" value = "${FASTBOT_SECONDS}" isEnabled = "YES">
+         </EnvironmentVariable>
+         <EnvironmentVariable key = "FASTBOT_EXPLORATION_POLICY" value = "${FASTBOT_EXPLORATION_POLICY}" isEnabled = "YES">
+         </EnvironmentVariable>
+         <EnvironmentVariable key = "FASTBOT_PHOTO_ACCESS" value = "${FASTBOT_PHOTO_ACCESS}" isEnabled = "YES">
+         </EnvironmentVariable>
          <EnvironmentVariable key = "FASTBOT_PRESERVE_PROCESS" value = "${FASTBOT_PRESERVE_PROCESS}" isEnabled = "YES">
          </EnvironmentVariable>
          <EnvironmentVariable key = "FASTBOT_BUSINESS_PROFILE" value = "${FASTBOT_BUSINESS_PROFILE}" isEnabled = "YES">

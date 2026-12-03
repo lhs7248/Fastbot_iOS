@@ -102,6 +102,21 @@ static NSString *FBText(id value) { return [value isKindOfClass:NSString.class] 
     for (NSDictionary *child in node[@"children"]) if ([self hasBlockingOverlay:child]) return YES;
     return NO;
 }
+- (void)filterNodes:(NSDictionary *)node into:(NSMutableDictionary *)labels {
+    NSString *label=FBText(node[@"label"]);
+    if(label.length){if(!labels[label])labels[label]=[NSMutableArray array];[labels[label] addObject:node];}
+    for(NSDictionary *child in node[@"children"]) [self filterNodes:child into:labels];
+}
+- (NSString *)runtimeErrorInSnapshot:(NSDictionary *)snapshot {
+    NSMutableDictionary *labels=[NSMutableDictionary dictionary];[self filterNodes:snapshot into:labels];
+    for(NSString *name in @[@"Dismiss",@"Reload JS"]){
+        NSUInteger buttons=0;for(NSDictionary *node in labels[name])if([node[@"kind"] isEqual:@"button"])buttons++;
+        if(buttons!=1)return nil;
+    }
+    for(NSString *label in labels)if([label hasPrefix:@"console.error:"])
+        for(NSDictionary *node in labels[label])if([node[@"kind"] isEqual:@"staticText"])return label;
+    return nil;
+}
 - (NSDictionary *)projectSnapshot:(NSDictionary *)snapshot {
     return self.readOnly ? [self project:snapshot unsafeAncestor:[self hasBlockingOverlay:snapshot]] : snapshot;
 }

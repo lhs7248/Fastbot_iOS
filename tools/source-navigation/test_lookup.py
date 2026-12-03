@@ -1,8 +1,8 @@
 from pathlib import Path
-import subprocess,tempfile,atexit,shutil
+import subprocess,tempfile,atexit,shutil,re
 work=Path(tempfile.mkdtemp(prefix="fastbot-native-path-"));atexit.register(shutil.rmtree,work)
 r=Path(__file__).resolve().parents[2]
-s=(r/'Fastbot-iOS/SourceEngine/FBSourceExplorer.m').read_text();a=s.index('    if([target[@"recognition"] isEqual:@"inferred_header_back"]');b=s.index('    XCUIElementQuery *query = [app descendantsMatchingType:',a);branch=s[a:b]
+s=(r/'Fastbot-iOS/SourceEngine/FBSourceExplorer.m').read_text();a=re.search(r'^    if\s*\(\s*\(?\[target\[@"recognition"\] isEqual:@"inferred_header_back"\]',s,re.M).start();b=s.index('    XCUIElementQuery *query = [app descendantsMatchingType:',a);branch=s[a:b]
 prefix='''#import <Foundation/Foundation.h>
 #import "FBTreeAdapter.h"
 typedef NSRect CGRect;

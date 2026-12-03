@@ -3,6 +3,16 @@
 static void check(BOOL condition, NSString *message) { if (!condition) { NSLog(@"FAIL: %@",message); exit(1); } }
 static NSDictionary *node(NSString *kind, NSArray *frame, NSDictionary *extra) { NSMutableDictionary *n=[@{@"kind":kind,@"type":@1,@"frame":frame,@"enabled":@YES} mutableCopy]; [n addEntriesFromDictionary:extra?:@{}]; return n; }
 int main(void) { @autoreleasepool {
+ for (NSString *label in @[@"Processing assets...", @"加载中…", @"Loading 45%", @"请稍候"]) {
+     NSDictionary *status = node(@"staticText", @[@0,@100,@150,@44], @{@"label":label});
+     check(![[FBTreeAdapter pageFromSnapshot:status bundleID:@"sample"][@"candidates"] count], @"progress excluded");
+     NSDictionary *native = node(@"button", @[@0,@100,@150,@44], @{@"label":label});
+     check([[FBTreeAdapter pageFromSnapshot:native bundleID:@"sample"][@"candidates"] count] == 1, @"native role preserved");
+ }
+ for (NSString *label in @[@"加载更多", @"重新加载", @"Processing orders", @"Loading settings"]) {
+     NSDictionary *link = node(@"staticText", @[@0,@100,@150,@44], @{@"label":label});
+     check([[FBTreeAdapter pageFromSnapshot:link bundleID:@"sample"][@"candidates"] count] == 1, @"normal action preserved");
+ }
  check([FBTreeAdapter pageFromSnapshot:nil bundleID:nil][@"nodeCount"]!=nil,@"nil safe");
  NSDictionary *root=node(@"other",@[@0,@0,@320,@640],@{@"children":@[
  node(@"button",@[@10,@10,@100,@40],@{@"identifier":@"go",@"label":@"Go"}),

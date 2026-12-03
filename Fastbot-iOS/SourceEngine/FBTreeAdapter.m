@@ -83,6 +83,16 @@ static BOOL inferredLabelTarget(NSString *kind, NSString *label, double w, doubl
     if (![@[@"other", @"staticText"] containsObject:kind] || !label.length || label.length > 80 ||
         [label rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound)
         return NO;
+    // Only inferred labels pass through here. Native buttons keep their role.
+    static NSRegularExpression *progress;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        progress = [NSRegularExpression regularExpressionWithPattern:
+            @"^(?:loading|processing(?: assets)?|please wait|正在加载|加载中|处理中|正在处理|请稍候|请稍等|正在处理资源)(?:[ .…]+)?(?:[0-9]{1,3}%)?$"
+            options:NSRegularExpressionCaseInsensitive error:nil];
+    });
+    NSString *trimmed = [label stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    if ([progress firstMatchInString:trimmed options:0 range:NSMakeRange(0, trimmed.length)]) return NO;
     NSString *lower = label.lowercaseString;
     if ([lower containsString:@"滚动条"] || [lower containsString:@"scroll bar"] ||
         [lower containsString:@"scrollbar"])
@@ -181,6 +191,7 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
     if (![n isKindOfClass:NSDictionary.class] || [FBTreeAdapter isSystemInputContainer:n])
         return;
     (*count)++;
+    isHeaderBack = isHeaderBack || [n[@"readOnlyNavigation"] boolValue];
     NSString *kind = str(n[@"kind"]), *ident = str(n[@"identifier"]);
     BOOL secure = [kind isEqual:@"secureTextField"];
     BOOL enabled = ancestorEnabled && ![@[@"keyboard", @"statusBar"] containsObject:kind] &&
@@ -207,7 +218,8 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
     }
     NSString *label = secure ? @"" : str(n[@"label"]);
     NSDictionary *tabs = enabled && valid && !insideWeb ? navigationTabs(n, screen) : nil;
-    BOOL inferred = !tabs && !insideWeb && !click && !pageCounter(label) && valid && inferredLabelTarget(kind, label, [n[@"frame"][2] doubleValue],
+    BOOL inferred = !tabs && !insideWeb && !click && !pageCounter(label) && valid &&
+        inferredLabelTarget(kind, label, [n[@"frame"][2] doubleValue],
                                                           [n[@"frame"][3] doubleValue],
                                                           [screen[2] doubleValue]-[screen[0] doubleValue]);
     if (valid && (inferred || isHeaderBack) && nativeClickDescendant(n,n[@"frame"])) {
@@ -246,11 +258,12 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
         t>=20 && t<100 && b-t<=60 && fabs((l+r)/2-([screen[0] doubleValue]+[screen[2] doubleValue])/2)<24) {
         [structure appendFormat:@"|header:%lu:%@",(unsigned long)label.length,label];
     }
+    NSString *modelID = str(n[@"modelResourceID"]);
     [xml appendFormat:
              @"<node index=\"%@\" text=\"%@\" resource-id=\"%@\" class=\"%@\" package=\"%@\" "
              @"content-desc=\"%@\" enabled=\"%@\" clickable=\"%@\" scrollable=\"%@\" "
              @"long-clickable=\"false\" selected=\"%@\" password=\"%@\" bounds=\"[%.0f,%.0f][%.0f,%.0f]\">",
-             escape(path), escape(editable ? @"" : label), escape(tab[@"id"] ?: ident), horizontal ? @"android.widget.HorizontalScrollView" : (n[@"readOnlyClick"] && editable ? @"android.widget.FrameLayout" : klass(kind)), escape(bundle),
+             escape(path), escape(editable ? @"" : label), escape(tab[@"id"] ?: (modelID.length ? modelID : ident)), horizontal ? @"android.widget.HorizontalScrollView" : (n[@"readOnlyClick"] && editable ? @"android.widget.FrameLayout" : klass(kind)), escape(bundle),
              escape(label), enabled ? @"true" : @"false", click ? @"true" : @"false",
              scroll ? @"true" : @"false", [n[@"selected"] boolValue] ? @"true" : @"false",
              secure ? @"true" : @"false", l, t, r, b];
@@ -308,6 +321,17 @@ static void activityHeaders(NSDictionary *node, NSArray *viewport, NSMutableSet 
         fabs([f[0] doubleValue]+[f[2] doubleValue]/2-[viewport[0] doubleValue]-[viewport[2] doubleValue]/2)<24)
         [titles addObject:label];
     for (NSDictionary *child in node[@"children"]) activityHeaders(child,viewport,titles);
+}
+static void selectedTabs(NSDictionary *node, NSArray *viewport, NSMutableSet *tabs) {
+    if(![node isKindOfClass:NSDictionary.class] || !numbers(viewport))return;
+    NSArray *f=node[@"frame"];NSString *label=str(node[@"label"]);
+    if(numbers(f) && [str(node[@"kind"]) isEqual:@"button"] && [node[@"selected"] boolValue] &&
+       (!node[@"enabled"] || [node[@"enabled"] boolValue]) && label.length &&
+       [f[1] doubleValue]>=[viewport[1] doubleValue]+[viewport[3] doubleValue]*0.85 &&
+       [f[1] doubleValue]+[f[3] doubleValue]<=[viewport[1] doubleValue]+[viewport[3] doubleValue] &&
+       [f[2] doubleValue]>0 && [f[2] doubleValue]<[viewport[2] doubleValue]*0.4 && [f[3] doubleValue]>0 && [f[3] doubleValue]<=80)
+        [tabs addObject:label];
+    for(NSDictionary *child in node[@"children"])selectedTabs(child,viewport,tabs);
 }
 @implementation FBTreeAdapter
 + (BOOL)consumeSnapshotNodeAtDepth:(NSUInteger)depth remaining:(NSUInteger *)remaining {
@@ -382,7 +406,9 @@ static void activityHeaders(NSDictionary *node, NSArray *viewport, NSMutableSet 
         hash *= 1099511628211ULL;
     }
     NSMutableSet *headers=[NSMutableSet set];activityHeaders(snapshot,[snapshot isKindOfClass:NSDictionary.class]?snapshot[@"frame"]:nil,headers);
+    NSMutableSet *tabs=[NSMutableSet set];selectedTabs(snapshot,[snapshot isKindOfClass:NSDictionary.class]?snapshot[@"frame"]:nil,tabs);
     NSString *activityKey=headers.count==1 ? [NSString stringWithFormat:@"%@/header/%@",str(bundleID),headers.anyObject] :
+        tabs.count==1 ? [NSString stringWithFormat:@"%@/tab/%@",str(bundleID),tabs.anyObject] :
         [NSString stringWithFormat:@"ios-source-%016llx",(unsigned long long)hash];
     NSDictionary *identity = projection(activityKey, candidates);
     return @{

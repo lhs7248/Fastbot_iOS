@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import "FBTreeAdapter.h"
+#import "FBExplorationGraph.h"
 #import "FBExplorationGuard.h"
 #import "FBReadOnlyPolicy.h"
 #import "FBBusinessDepth.h"
@@ -71,8 +72,31 @@ static void testNavigationTabs(const char *directory) {
     assert(([exclusions containsObject:@{@"act":@"CLICK", @"pos":@[@130,@762,@255,@810]}]));
     assert((![exclusions containsObject:@{@"act":@"CLICK", @"pos":@[@260,@762,@385,@810]}]));
 }
+static NSArray *sequence(NSString *directory, BOOL shadow) {
+    [[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];
+    fastbot_ios::PortableEngine engine(directory.UTF8String, "test.passive", 42);
+    FBExplorationGuard *guard = [FBExplorationGuard new];
+    FBExplorationGraph *graph = shadow ? [[FBExplorationGraph alloc] initWithPolicy:@"shadow" history:nil] : nil;
+    NSMutableArray *actions = [NSMutableArray array];
+    for (int i = 0; i < 12; ++i) {
+        NSDictionary *page = [FBTreeAdapter pageFromSnapshot:screen(i%2 ? @"Next" : @"Start") bundleID:@"test.passive"];
+        [guard observePage:page inputVisible:NO];
+        NSArray *blocks = [guard exclusionsForCandidates:page[@"candidates"]];
+        [graph observe:page blocked:blocks time:i];
+        assert(![graph maskForPlanWithAllowedExclusions:blocks]);
+        NSDictionary *action = choose(engine,guard,page);
+        [actions addObject:@[action[@"act"],action[@"pos"] ?: @[]]];
+        [graph record:action executed:YES reason:@"" time:i planned:NO];
+        [guard recordAction:action executed:YES reason:@""];
+        engine.recordExecutionResult(true);
+    }
+    return actions;
+}
 int main(int argc,char **argv) { @autoreleasepool {
     assert(argc==2 || argc==3);
+    NSString *dir = [NSString stringWithUTF8String:argv[1]];
+    NSArray *baseline = sequence([dir stringByAppendingPathComponent:@"base"],NO);
+    assert([baseline isEqual:sequence([dir stringByAppendingPathComponent:@"shadow"],YES)]);
     fastbot_ios::PortableEngine engine(argv[1],"test.policy",42);
     // The unchanged native model receives only policy-reviewed semantic actions.
     FBReadOnlyPolicy *readonly=[[FBReadOnlyPolicy alloc] initWithEnvironment:@{@"FASTBOT_ALLOWED_LABELS":@"[\"Browse\"]"}];

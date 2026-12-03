@@ -1,0 +1,95 @@
+#import <Foundation/Foundation.h>
+#import <ImageIO/ImageIO.h>
+#import "FBVisualObstruction.h"
+#import "FBTreeAdapter.h"
+#import "FBPhotoPermission.h"
+#import "FBRecoverableActionIssue.h"
+
+int main(int argc, const char **argv) {
+    @autoreleasepool {
+        NSCAssert(FBIsRecoverableActionIssue(@"Failed to no matches found for Elements matching predicate 'identifier == x'", @""), @"stale course");
+        NSCAssert(FBIsRecoverableActionIssue(@"Failed to tap StaticText: No matches found", @""), @"stale text");
+        NSCAssert(!FBIsRecoverableActionIssue(@"Failed to tap: no matches found", @"Application crashed"), @"fatal issue");
+        NSCAssert(!FBIsRecoverableActionIssue(@"Failed to launch", @"no matches found"), @"unrelated operation");
+        NSString *failure = @"Failed to determine hittability of Processing assets... StaticText: Activation point invalid and no suggested hit points based on element frame";
+        NSException *interruption = [NSException exceptionWithName:@"_XCTestCaseInterruptionException" reason:nil userInfo:nil];
+        NSCAssert(FBMayResumeTargetInterruption(interruption, FBIsRecoverableActionIssue(failure, @""), NO, YES), @"matched target only");
+        NSCAssert(!FBMayResumeTargetInterruption(interruption, NO, NO, YES), @"unmatched exception");
+        NSCAssert(!FBMayResumeTargetInterruption(interruption, YES, YES, YES), @"mixed failures");
+        NSCAssert(!FBMayResumeTargetInterruption(interruption, YES, NO, NO), @"app gone");
+        NSCAssert(!FBMayResumeTargetInterruption([NSException exceptionWithName:@"other" reason:nil userInfo:nil], YES, NO, YES), @"other exception");
+        for (NSString *reason in @[@"App crashed", @"SIGSEGV", @"Lost connection", @"Process terminated"]) {
+            NSCAssert(!FBIsRecoverableActionIssue(failure, reason), @"fatal issue");
+            NSException *fatal = [NSException exceptionWithName:interruption.name reason:reason userInfo:nil];
+            NSCAssert(!FBMayResumeTargetInterruption(fatal, YES, NO, YES), @"fatal exception");
+        }
+        NSArray *choices = @[@"限制访问…", @"允许完全访问", @"不允许"];
+        NSString *title = @"“Sample”想要完全访问你的照片图库";
+        NSCAssert([FBPhotoAccessChoice(YES, @"full", @"Sample", title, choices) isEqual:@"允许完全访问"], @"system prompt");
+        NSCAssert(!FBPhotoAccessChoice(NO, @"full", @"Sample", title, choices), @"app imitation");
+        NSCAssert(!FBPhotoAccessChoice(YES, @"manual", @"Sample", title, choices), @"opt in required");
+        NSCAssert(!FBPhotoAccessChoice(YES, @"full", @"Other", title, choices), @"wrong app");
+        NSCAssert(!FBPhotoAccessChoice(YES, @"full", @"Sample", @"Sample 想访问通讯录", choices), @"wrong permission");
+        NSCAssert(!FBPhotoAccessChoice(YES, @"full", @"Sample", title, [choices arrayByAddingObject:@"允许完全访问"]), @"ambiguous");
+        unsigned char pixels[64][64];
+        memset(pixels, 140, sizeof(pixels));
+        CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
+        CGContextRef ctx = CGBitmapContextCreate(pixels, 64, 64, 8, 64, gray, (CGBitmapInfo)kCGImageAlphaNone);
+        CGImageRef blank = CGBitmapContextCreateImage(ctx);
+        NSCAssert(!FBHasCenteredCard(blank), @"empty background");
+        CGImageRelease(blank);
+        CGContextSetGrayFillColor(ctx, 1, 1);
+        CGContextFillRect(ctx, CGRectMake(3, 22, 58, 20));
+        CGImageRef modal = CGBitmapContextCreateImage(ctx);
+        NSCAssert(FBHasCenteredCard(modal), @"centered overlay");
+        CGImageRelease(modal);
+        CGContextRelease(ctx);
+        CGColorSpaceRelease(gray);
+        CGRect screen = CGRectMake(0, 0, 440, 956);
+        NSDictionary *left = @{@"recognition":@"native_role", @"clickable":@YES, @"liveMatchCount":@1,
+                               @"bounds":@[@10,@878,@44,@922]};
+        NSMutableDictionary *right = [left mutableCopy];
+        right[@"bounds"] = @[@396,@878,@430,@922];
+        NSArray *pair = @[left, right];
+        BOOL (^visible)(NSDictionary *) = ^BOOL(NSDictionary *c) { return YES; };
+        NSDictionary *cancel = @{@"recognition":@"native_role", @"clickable":@YES, @"liveMatchCount":@1,
+                                  @"bounds":@[@33,@502,@220,@560], @"label":@"取消"};
+        NSDictionary *confirm = @{@"recognition":@"native_role", @"clickable":@YES, @"liveMatchCount":@1,
+                                   @"bounds":@[@219,@502,@408,@560], @"label":@"继续"};
+        NSCAssert(FBCenteredDismissal(@[cancel,confirm],screen,visible) == cancel, @"verified cancel pair");
+        NSCAssert(!FBCenteredDismissal(@[cancel,confirm],screen,^BOOL(NSDictionary *c){return c == cancel;}), @"ambiguous overlay");
+        NSMutableDictionary *exit = [cancel mutableCopy]; exit[@"label"] = @"退出流程";
+        NSMutableDictionary *stay = [confirm mutableCopy]; stay[@"label"] = @"继续流程";
+        NSCAssert(FBCenteredDismissal(@[exit,stay],screen,visible) == stay, @"cancel exit without domain route");
+        stay[@"label"] = @"立即提交";
+        NSCAssert(!FBCenteredDismissal(@[exit,stay],screen,visible), @"no arbitrary confirmation");
+        NSCAssert(FBInteractiveToolbar(pair, screen, visible).count == 2, @"interactive toolbar");
+        NSCAssert(!FBInteractiveToolbar(pair, screen, ^BOOL(NSDictionary *c) { return c == left; }), @"covered button");
+        right[@"navigationTabID"] = @"tab";
+        NSCAssert(!FBInteractiveToolbar(pair, screen, visible), @"background tab");
+        [right removeObjectForKey:@"navigationTabID"];
+        right[@"recognition"] = @"inferred_label";
+        NSCAssert(!FBInteractiveToolbar(pair, screen, visible), @"inferred label");
+        if (argc == 4 && [@(argv[1]) hasSuffix:@".json"]) {
+            for (int i = 1; i <= 3; ++i) {
+                NSData *data = [NSData dataWithContentsOfFile:@(argv[i])];
+                NSDictionary *snapshot = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil][@"snapshot"];
+                NSArray *items = [FBTreeAdapter pageFromSnapshot:snapshot bundleID:@"sample"][@"candidates"];
+                NSCAssert(snapshot && (FBInteractiveToolbar(items, screen, visible).count == 2) == (i == 1), @"tree replay");
+                NSCAssert(!FBInteractiveToolbar(items, screen, ^BOOL(NSDictionary *c) { return NO; }), @"covered tree");
+                NSLog(@"tree replay %d: %lu candidates", i, (unsigned long)items.count);
+            }
+            return 0;
+        }
+        for (int i = 1; i < argc; ++i) {
+            NSURL *url = [NSURL fileURLWithPath:@(argv[i])];
+            CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
+            NSCAssert(source, @"missing fixture");
+            CGImageRef image = CGImageSourceCreateImageAtIndex(source, 0, NULL);
+            NSCAssert(FBHasCenteredCard(image) == (i == 1), @"unexpected screenshot classification: %@", url.lastPathComponent);
+            CGImageRelease(image);
+            CFRelease(source);
+        }
+    }
+    return 0;
+}
