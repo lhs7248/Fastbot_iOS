@@ -33,6 +33,11 @@ class ActionResultsTests(unittest.TestCase):
         self.assertEqual(result['outcomes'], {'SUCCESS': 1, 'TRANSITION': 1, 'NO_CHANGE': 1})
         self.assertEqual(result['confirmedTransitions'], 1)
 
+    def test_legacy_logs_do_not_claim_zero_transitions(self):
+        result = action_results([dict(kind='action', executed=True, act='CLICK')])
+        self.assertIsNone(result['confirmedTransitions'])
+        self.assertEqual(result['outcomes'], {'UNKNOWN': 1})
+
 
 if __name__ == '__main__':
     unittest.main()

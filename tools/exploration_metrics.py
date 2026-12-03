@@ -50,6 +50,7 @@ def action_results(events):
     outcomes = collections.Counter()
     pending = None
     transitions = set()
+    frontier_observed = False
     def finish():
         nonlocal pending
         if pending is not None:
@@ -57,6 +58,8 @@ def action_results(events):
             pending = None
     for event in events:
         kind = event.get('kind')
+        if kind == 'frontier':
+            frontier_observed = True
         if kind == 'action':
             finish()
             reason = event.get('reason', '')
@@ -86,12 +89,13 @@ def action_results(events):
                         pending['result'] = 'TRANSITION'
                         transitions.add((entry, scene))
     finish()
-    return dict(outcomes=dict(outcomes), confirmedTransitions=len(transitions))
+    return dict(outcomes=dict(outcomes), confirmedTransitions=len(transitions) if frontier_observed else None)
 
 
 def measure(directory, summary):
     events = rows(Path(directory)/'exploration/exploration.jsonl')
     scenes, instances, tabs, entries = set(), set(), set(), set()
+    structures = set()
     curve, sequences, stays, escapes = [], [[]], [], []
     observed = executed = rejected = unchanged = effects = unknown = missing = 0
     initial_tab = first_entry = None
@@ -154,6 +158,8 @@ def measure(directory, summary):
                 scenes.add(scene)
             if event.get('instanceToken'):
                 instances.add(event['instanceToken'])
+            if event.get('structureToken'):
+                structures.add(event['structureToken'])
         elif kind == 'action_effect':
             effects += 1
             unchanged += event.get('effect') == 'no_observable_change'
@@ -164,6 +170,9 @@ def measure(directory, summary):
     unknown = max(0, executed-effects)
     loops = sum(len(loop_indices(seq)) for seq in sequences)
     results = action_results(rows(Path(directory)/'exploration/exploration.jsonl'))
+    coverage = dict(region=len(tabs) if tabs else None, module=None,
+                    scene=len(structures) if structures else None,
+                    transition=results['confirmedTransitions'], instance=len(instances) if instances else None)
     return dict(effectiveSeconds=elapsed, executed=executed, rejected=rejected, noEffect=unchanged,
                 unresolved=unknown, loops=loops, loopRatio=loops/executed if executed else None,
                 invalidRatio=(rejected+unchanged)/(rejected+effects) if rejected+effects else None,
@@ -172,7 +181,7 @@ def measure(directory, summary):
                 missingStructureRatio=missing/observed if observed else None, confirmedTabs=len(tabs),
                 firstEntry=first_entry, firstSwitch=first_switch, firstExit=first_exit, exitToArrival=escapes, decisions=dict(decision_counts),
                 longestRegion=max(stays, default=None), curve=curve, graph=graph,
-                finalSnapshot=summary.get('finalSnapshotAvailable'), actionResults=results)
+                finalSnapshot=summary.get('finalSnapshotAvailable'), actionResults=results, coverage=coverage)
 
 
 if __name__ == '__main__':
