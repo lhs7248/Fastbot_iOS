@@ -368,6 +368,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
     NSMutableSet *diagnosticContexts = [NSMutableSet set];
     NSMutableSet *densityEvidenceBuckets = [NSMutableSet set];
     NSMutableSet *exitFailureEvidencePages = [NSMutableSet set];
+    NSMutableSet *modalFailureEvidencePages = [NSMutableSet set];
     NSDictionary *lastVisualSheetHint=nil, *pendingVisualSheetHint=nil;
     NSString *pendingVisualSheetPage=nil;
     NSUInteger visualSheetAttempts=0;
@@ -690,8 +691,22 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                             attachment.name = @"suspected-modal-obstruction";
                             attachment.lifetime = XCTAttachmentLifetimeKeepAlways;
                             [testCase addAttachment:attachment];
+                            NSString *modalPage=page[@"pageKey"], *stem=@"";
+                            if(FBShouldCaptureModalFailure(modalFailureEvidencePages.count,[modalFailureEvidencePages containsObject:modalPage])) {
+                                stem=[@"observed-modal-failure-" stringByAppendingString:modalPage];
+                                NSDictionary *evidence=@{@"pageKey":modalPage,@"nodeCount":page[@"nodeCount"],@"xml":page[@"xml"],
+                                    @"fingerprint":guard.fingerprint,@"snapshot":normalized,@"timestamp":[[NSISO8601DateFormatter new] stringFromDate:NSDate.date]};
+                                NSError *writeError=nil;
+                                NSData *treeData=[NSJSONSerialization dataWithJSONObject:evidence options:0 error:&writeError];
+                                NSData *imageData=picture.PNGRepresentation;
+                                if(!treeData || !imageData || ![treeData writeToFile:[directory stringByAppendingPathComponent:[stem stringByAppendingString:@".json"]] options:NSDataWritingAtomic error:&writeError] ||
+                                   ![imageData writeToFile:[directory stringByAppendingPathComponent:[stem stringByAppendingString:@".png"]] options:NSDataWritingAtomic error:&writeError]) {
+                                    stopReason=@"evidence_write_failed";runError=writeError ?: FBError(@"Cannot preserve obstruction evidence");break;
+                                }
+                                [modalFailureEvidencePages addObject:modalPage];
+                            }
                             FBAudit(audit,@{@"kind":@"modal_observation",@"reason":@"suspected_centered_card",@"candidateCount":@(candidates.count),
-                                            @"pageKey":page[@"pageKey"]});
+                                            @"pageKey":modalPage,@"evidenceStem":stem});
                         }
                         [guard confirmExhaustion:NO atTime:obstructedSince];
                         selectionExhausted = NO;

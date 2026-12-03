@@ -15,6 +15,7 @@ int main(int argc, const char **argv) {
         NSCAssert(FBDensityEvidenceBucket(500)==2 && FBDensityEvidenceBucket(800)==2, @"one separate high density bucket");
         NSCAssert(FBShouldCaptureExitFailure(@"exit_loop",0,NO) && FBShouldCaptureExitFailure(@"exit_unavailable",3,NO), @"failed exits have independent evidence slots");
         NSCAssert(!FBShouldCaptureExitFailure(@"cycle",0,NO) && !FBShouldCaptureExitFailure(@"exit_limit",4,NO) && !FBShouldCaptureExitFailure(@"exit_loop",0,YES), @"failure evidence is bounded and deduplicated");
+        NSCAssert(FBShouldCaptureModalFailure(0,NO) && FBShouldCaptureModalFailure(3,NO) && !FBShouldCaptureModalFailure(4,NO) && !FBShouldCaptureModalFailure(0,YES),@"modal failure evidence is independently bounded");
         CGColorSpaceRef glyphGray=CGColorSpaceCreateDeviceGray();
         for(int shape=0;shape<3;shape++) {
             unsigned char glyph[25][25];memset(glyph,245,sizeof(glyph));
