@@ -111,15 +111,22 @@ class SampleCadence:
         self.interval = interval
         self.next_due = 0
         self.segment = None
+        self.awaiting_boundary_cpu = False
 
     def select(self, row):
         elapsed = row['elapsedSeconds']
         due = elapsed >= self.next_due
         boundary = row['segmentId'] != self.segment
+        cpu_status = row.get('cpu',{}).get('status')
+        if boundary:
+            self.segment = row['segmentId']
+            self.awaiting_boundary_cpu = cpu_status == 'warmup'
+        first_cpu = self.awaiting_boundary_cpu and cpu_status == 'ok'
+        if first_cpu:
+            self.awaiting_boundary_cpu = False
         if due:
             self.next_due = (math.floor(elapsed / self.interval) + 1) * self.interval
-        if due or boundary:
-            self.segment = row['segmentId']
+        if due or boundary or first_cpu:
             return True
         return False
 

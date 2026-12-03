@@ -86,11 +86,24 @@ def summarize_cpu(rows,interval,duration):
     except ImportError:
         from collect import CpuTracker
     tracker=CpuTracker();good=[];bad=False;unsupported=missing=0;previous_time=None;segments=[]
+    evidence=[]; boundary_warmups=0; current=None
     for row in rows:
         elapsed=row.get('elapsedSeconds');counters=row.get('cpuCounters')
         if isinstance(counters,dict):cpu=tracker.observe(counters);row['cpu']=cpu
         else:cpu=row.get('cpu',{});missing+=not bool(cpu)
         status=cpu.get('status')
+        identity=(row.get('pid'),row.get('segmentId'))
+        valid_identity=all(type(value) is int and value>=0 for value in identity) and identity[0]>0
+        time_valid=number(elapsed) and 0<=elapsed<=duration and (previous_time is None or elapsed>previous_time)
+        if valid_identity and time_valid and row.get('status')=='ok':
+            if current is None or identity!=(current['pid'],current['segmentId']):
+                if current is not None and status=='warmup': boundary_warmups+=1
+                current=dict(pid=identity[0],segmentId=identity[1],firstElapsedSeconds=elapsed,
+                             lastElapsedSeconds=elapsed,baselineSeen=status=='warmup',validTimes=[],invalidSamples=0)
+                evidence.append(current)
+            current['lastElapsedSeconds']=elapsed
+        elif current is not None:
+            current['invalidSamples']+=1
         if status=='unsupported':unsupported+=1
         if not number(elapsed) or elapsed<0 or elapsed>duration or (previous_time is not None and elapsed<=previous_time):bad=True
         if status=='ok':
@@ -100,11 +113,15 @@ def summarize_cpu(rows,interval,duration):
             if (not number(rate) or rate<0 or not number(span) or span<=0 or previous_time is None
                     or abs(span-(elapsed-previous_time))>max(.1,interval*.2)):
                 bad=True
+                if current is not None: current['invalidSamples']+=1
             else:
                 good.append((elapsed,rate))
+                if valid_identity and time_valid and current and row.get('status')=='ok': current['validTimes'].append(elapsed)
                 identity=(row.get('pid'),row.get('segmentId'))
                 if not segments or identity!=(segments[-1]['pid'],segments[-1]['segmentId']):segments.append({'pid':identity[0],'segmentId':identity[1]})
-        elif not(status=='warmup' and previous_time is None):bad=True
+        elif not(status=='warmup' and previous_time is None):
+            bad=True
+            if current is not None and (status!='warmup' or elapsed!=current['firstElapsedSeconds']):current['invalidSamples']+=1
         previous_time=elapsed if number(elapsed) else previous_time
     expected=max(1,math.floor(duration/interval))
     slots={int(round(t/interval)) for t,_ in good if 1<=round(t/interval)<=math.floor(duration/interval)}
@@ -112,9 +129,17 @@ def summarize_cpu(rows,interval,duration):
     status=('ok' if not bad and len(good)>=2 and len(slots)>=expected and gap<=interval*1.5
             else 'unsupported' if rows and unsupported==len(rows) else 'missing' if not rows or missing==len(rows)
             else 'incomplete' if good else 'unavailable')
+    for segment in evidence:
+        times=segment.pop('validTimes')
+        start,end=segment['firstElapsedSeconds'],segment['lastElapsedSeconds']
+        maximum=max((b-a for a,b in zip([start]+times,times+[end])),default=0)
+        segment.update(validIntervals=len(times),firstValidDelaySeconds=times[0]-start if times else None,
+                       maxGapSeconds=maximum,quality=('complete' if segment['baselineSeen'] and times and not segment['invalidSamples'] and maximum<=interval*1.5
+                       else 'baseline_only' if segment['baselineSeen'] and not times and not segment['invalidSamples'] and start==end else 'incomplete'))
     return dict(quality=status,definition='one_core_100_percent',source='delta(cpuTotalUser+cpuTotalSystem)/delta(procAge), all nanoseconds',
                 expectedSampleCount=expected,validSampleCount=len(good),coverage=min(1,len(slots)/expected),maxGapSeconds=gap,
-                segments=segments,peakPercentOfCore=max([rate for _,rate in good],default=None),durationSeconds=duration)
+                segments=segments,segmentEvidence=evidence,processBoundaryWarmups=boundary_warmups,
+                peakPercentOfCore=max([rate for _,rate in good],default=None),durationSeconds=duration)
 
 def read_json(path, default):
     if not path.exists(): return default

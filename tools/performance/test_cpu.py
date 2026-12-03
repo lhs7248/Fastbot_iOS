@@ -5,6 +5,16 @@ from collect import SegmentTracker,normalize_frame
 def frame(stamp='2026-11-04T00:00:00Z',user=0,system=0,pid=42,start=100,age=1_000_000_000):
     return dict(procAge=age,timestamp=stamp,cpuTotalUser=user,cpuTotalSystem=system,pid=pid,startAbsTime=start,physFootprint=123)
 class CpuTests(unittest.TestCase):
+    def test_distinguishes_real_pid_boundaries_from_missing_cpu_intervals(self):
+        from report import summarize_cpu
+        tracker=SegmentTracker();rows=[]
+        for t,pid,age in ((0,1,1),(1,2,1),(2,2,2),(5,2,5),(10,2,10)):
+            rows.append(normalize_frame(frame('2026-11-04T00:00:%02dZ'%t,pid=pid,start=pid*100,age=age*1_000_000_000),t,tracker))
+        result=summarize_cpu(rows,5,10)
+        self.assertEqual(result['quality'],'incomplete')
+        self.assertEqual(result['processBoundaryWarmups'],1)
+        self.assertEqual([s['quality'] for s in result['segmentEvidence']],['baseline_only','complete'])
+        self.assertEqual(result['segmentEvidence'][1]['firstValidDelaySeconds'],1)
     def test_nanosecond_delta_one_core_scale_multicore_and_idle(self):
         tracker=SegmentTracker();self.assertEqual(normalize_frame(frame(),0,tracker)['cpu']['status'],'warmup')
         row=normalize_frame(frame('2026-11-04T00:00:05Z',10_000_000_000,age=6_000_000_000),5,tracker)

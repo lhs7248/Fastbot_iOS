@@ -84,6 +84,11 @@ class CollectorProcessTests(unittest.TestCase):
 if __name__=='__main__':unittest.main()
 
 class CadenceTests(unittest.TestCase):
+ def test_new_pid_retains_first_real_cpu_interval_without_disturbing_cadence(self):
+  c=SampleCadence(5)
+  rows=[{'elapsedSeconds':t,'segmentId':seg,'cpu':{'status':status}} for t,seg,status in
+        [(0,1,'warmup'),(1,1,'ok'),(2,1,'ok'),(5.1,1,'ok'),(7,2,'warmup'),(8,2,'ok'),(9,2,'ok'),(10.1,2,'ok')]]
+  self.assertEqual([r['elapsedSeconds'] for r in rows if c.select(r)],[0,1,5.1,7,8,10.1])
  def test_fast_stream_retains_requested_period_and_pid_boundaries(self):
   c=SampleCadence(5)
   rows=[{'elapsedSeconds':t,'segmentId':seg} for t,seg in [(0,1),(1,1),(4,1),(5.1,1),(7,2),(8,2),(10.1,2)]]

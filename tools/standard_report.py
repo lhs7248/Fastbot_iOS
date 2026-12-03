@@ -287,7 +287,11 @@ def render(root,platform,run,summary=None,rows=None):
     if platform=='ios' and crashes:
         page+='<p class="note">【发现异常】 · Jetsam终止 '+str(sum(c['kind']=='jetsam_kill' for c in crashes))+'</p>'
     page+=crash_section(crashes)
-    page+='<details><summary>查看CPU逐点数据</summary>'+cpu_table+'</details><h2>CPU测量</h2><p>单核100%口径，可超过100%；质量以系统采样报告为准。CPU未采集不能补零。</p><h2>故障与恢复</h2><details><summary>查看故障、采集错误与恢复证据</summary><pre>'+esc(json.dumps({'findings':run.get('findings',run.get('nativeCrash',{})),'cleanup':run.get('cleanup'),'errors':run.get('collection_errors',[])},ensure_ascii=False,indent=2))+'</pre></details>'
+    page+='<details><summary>查看CPU逐点数据</summary>'+cpu_table+'</details><h2>CPU测量</h2><p>单核100%口径，可超过100%；质量以系统采样报告为准。CPU未采集不能补零。</p>'
+    if platform=='ios' and isinstance(summary,dict) and (summary.get('cpu') or {}).get('segmentEvidence'):
+        cpu_evidence=summary['cpu']
+        page+='<p>进程边界基线重建 '+esc(cpu_evidence.get('processBoundaryWarmups'))+' 次。分段证据可独立核查，完整采样窗口的验收门槛仍保持不变。</p><details><summary>查看 CPU 进程分段证据</summary><pre>'+esc(json.dumps(cpu_evidence['segmentEvidence'],ensure_ascii=False,indent=2))+'</pre></details>'
+    page+='<h2>故障与恢复</h2><details><summary>查看故障、采集错误与恢复证据</summary><pre>'+esc(json.dumps({'findings':run.get('findings',run.get('nativeCrash',{})),'cleanup':run.get('cleanup'),'errors':run.get('collection_errors',[])},ensure_ascii=False,indent=2))+'</pre></details>'
     sample_index=' '.join('<a href="#sample-%d">P%d · %.1fs · %.1f MiB</a>'%(i,i+1,p['t'],p['mib']) for i,p in enumerate(samples))
     page+='<h2>采样点与操作记录</h2><p>共 '+str(len(samples))+' 个采样点。展开索引选择，仅显示当前记录。</p><details><summary>展开全部采样点索引</summary>'+sample_index+'</details>'+''.join(cards)+'<h2>证据与缺失项</h2><p>'+esc('；'.join(d['warnings']))+'</p>'+''.join(links)+'<a href="standard-report.json">标准化关联数据</a></main></html>'
     (root/'report.html').write_text(page,encoding='utf-8');return root/'report.html'
