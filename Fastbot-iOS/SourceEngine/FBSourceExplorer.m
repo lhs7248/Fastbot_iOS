@@ -3,6 +3,7 @@
 #import "FBVisualObstruction.h"
 #import "FBOutcomeReserve.h"
 #import "FBSystemCredentialPrompt.h"
+#import "FBFrontierEvidenceBudget.h"
 #import <Vision/Vision.h>
 #import "FBPhotoPermission.h"
 #import <UIKit/UIKit.h>
@@ -364,6 +365,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
     NSString *lastXML = nil;
     NSMutableSet *diagnosticPages = [NSMutableSet set];
     NSMutableSet *diagnosticContexts = [NSMutableSet set];
+    NSMutableSet *densityEvidenceBuckets = [NSMutableSet set];
     NSTimeInterval duration = minutes * 60;
     double remainingSeconds = [env[@"FASTBOT_SECONDS"] doubleValue];
     if ([strategy isEqual:@"adaptive"] && remainingSeconds > 0 && remainingSeconds < duration)
@@ -562,7 +564,10 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     NSString *evidenceStem=[@"observed-" stringByAppendingString:observedKey];
                     NSString *diagnosticContext=page[@"activityKey"] ?: observedKey;
                     if(![diagnosticContext containsString:@"/header/"] && ![diagnosticContext containsString:@"/tab/"])diagnosticContext=observedKey;
-                    if (diagnosticPages.count < 16 && ![diagnosticContexts containsObject:diagnosticContext]) {
+                    BOOL normalEvidence = diagnosticContexts.count < 16 && ![diagnosticContexts containsObject:diagnosticContext];
+                    NSUInteger densityBucket = FBDensityEvidenceBucket(candidates.count);
+                    BOOL denseEvidence = densityBucket && ![densityEvidenceBuckets containsObject:@(densityBucket)];
+                    if ((normalEvidence || denseEvidence) && ![diagnosticPages containsObject:evidenceStem]) {
                         NSError *writeError=nil;
                         NSData *treeData=[NSJSONSerialization dataWithJSONObject:checkpoint options:0 error:&writeError];
                         NSString *treePath=[directory stringByAppendingPathComponent:[evidenceStem stringByAppendingString:@".json"]];
@@ -571,7 +576,11 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                         NSData *imageData = observationImage.PNGRepresentation;
                         if(!treeData || !imageData || ![treeData writeToFile:treePath options:NSDataWritingAtomic error:&writeError] || ![imageData writeToFile:imagePath options:NSDataWritingAtomic error:&writeError]){stopReason=@"evidence_write_failed";runError=writeError ?: FBError(@"Cannot preserve page evidence");break;}
                         [diagnosticPages addObject:evidenceStem];
-                        [diagnosticContexts addObject:diagnosticContext];
+                        if (normalEvidence) [diagnosticContexts addObject:diagnosticContext];
+                        if (denseEvidence) {
+                            [densityEvidenceBuckets addObject:@(densityBucket)];
+                            FBAudit(audit,@{@"kind":@"density_evidence",@"bucket":@(densityBucket),@"candidateCount":@(candidates.count),@"pageKey":observedKey});
+                        }
                     }
                     NSString *selectedTab = @"";
                     for (NSDictionary *candidate in candidates) {

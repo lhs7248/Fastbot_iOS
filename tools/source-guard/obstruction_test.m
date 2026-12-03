@@ -6,9 +6,13 @@
 #import "FBRecoverableActionIssue.h"
 #import "FBOutcomeReserve.h"
 #import "FBSystemCredentialPrompt.h"
+#import "FBFrontierEvidenceBudget.h"
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
+        NSCAssert(FBDensityEvidenceBucket(199)==0, @"normal page uses normal evidence budget");
+        NSCAssert(FBDensityEvidenceBucket(200)==1 && FBDensityEvidenceBucket(499)==1, @"medium dense page bucket");
+        NSCAssert(FBDensityEvidenceBucket(500)==2 && FBDensityEvidenceBucket(800)==2, @"one separate high density bucket");
         NSCAssert(FBSystemUpdateCredentialPrompt(@[@"输入密码以在今晚更新",@"稍后提醒我"]), @"system update passcode overlay");
         NSCAssert(FBSystemUpdateCredentialPrompt(@[@"Enter Passcode to Update Tonight",@"Remind Me Later"]), @"English update overlay");
         NSCAssert(!FBSystemUpdateCredentialPrompt(@[@"输入密码",@"登录"]), @"ordinary app sign-in is distinct");
