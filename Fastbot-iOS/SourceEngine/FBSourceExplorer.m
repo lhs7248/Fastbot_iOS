@@ -394,7 +394,17 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
         app.launchEnvironment = launch;
         if(preserveProcess){
             if(app.state != XCUIApplicationStateRunningForeground) @throw [NSException exceptionWithName:@"PreserveProcess" reason:@"Existing app must be foreground; no launch permitted" userInfo:nil];
-        } else [app launch];
+        } else if ([env[@"FASTBOT_USE_HOST_PRELAUNCH"] isEqualToString:@"1"] && !launch.count &&
+                   app.state >= XCUIApplicationStateRunningBackgroundSuspended) {
+            // The host already cold-started this bundle immediately before
+            // collector readiness. Do not terminate it a second time at the
+            // XCTest boundary; recoveries later in the run remain unchanged.
+            if (app.state != XCUIApplicationStateRunningForeground) [app activate];
+            FBAudit(audit,@{@"kind":@"initial_launch",@"method":@"host_prelaunch_reused"});
+        } else {
+            [app launch];
+            FBAudit(audit,@{@"kind":@"initial_launch",@"method":@"xctest_launch"});
+        }
         NSLog(@"SOURCE_ENGINE engine=android-reuseq-source tree=xctest-accessibility seed=42 artifact=%@",
               directory);
         FBAudit(audit,@{@"kind":@"safety_profile",@"readOnly":@(policy.readOnly),@"automaticAlerts":@NO,

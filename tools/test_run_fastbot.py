@@ -12,6 +12,7 @@ class EntryTests(unittest.TestCase):
   self.assertIn('test-without-building',run[run.index('--run')+1:])
   self.assertEqual(env['BUNDLEID'],'test.app')
   self.assertEqual(env['duration'],'2')
+  self.assertEqual(env['FASTBOT_USE_HOST_PRELAUNCH'],'0')
  def test_does_not_disable_signing_or_monitoring(self):
   build,run,_=make_commands(Path('/project'),Path('/state'),Path('/results'),self.settings())
   self.assertIn('DEVELOPMENT_TEAM=TEAM',build)

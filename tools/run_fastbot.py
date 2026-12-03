@@ -187,6 +187,7 @@ def make_commands(root,state,results,settings):
     env['FASTBOT_EXPLORATION_POLICY'] = settings.get('exploration_policy', 'baseline')
     env['FASTBOT_PHOTO_ACCESS'] = settings.get('photo_access', 'manual')
     env['FASTBOT_PRESERVE_PROCESS']='1' if settings.get('preserve_process') else '0'
+    env['FASTBOT_USE_HOST_PRELAUNCH']='1' if settings.get('monkey') and not settings.get('preserve_process') else '0'
     env["FASTBOT_BUSINESS_PROFILE"]=json.dumps(settings["business_profile"],ensure_ascii=False) if "business_profile" in settings else ""
     return build,run,env
 

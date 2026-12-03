@@ -30,6 +30,7 @@ class MonkeyModeTests(unittest.TestCase):
             _, command, env = make_commands(root, root, root, settings)
             self.assertIn('--allow-quiet-target', command)
             self.assertEqual(env['BUNDLEID'], 'different.app')
+            self.assertEqual(env['FASTBOT_USE_HOST_PRELAUNCH'], '1')
             self.assertNotIn('FASTBOT_BUSINESS_ENDURANCE', env)
             self.assertNotIn('FASTBOT_DISCOVERY_PROFILE', env)
 
