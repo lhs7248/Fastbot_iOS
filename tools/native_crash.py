@@ -114,11 +114,38 @@ def parse_jetsam(header,body,bundle,process,target_pids,window_started=None):
                                  format='ips_298',identity='run_owned_pid_and_executable'))
     return findings
 
+def parse_cpu_resource(header,raw,bundle,process):
+    # OS Microstackshots 202 reports a resource observation, not a crash,
+    # only when the report explicitly states no action was taken.
+    names=('Date/Time','End time','Command','Path','Identifier','PID','Event','Action taken','CPU limit','Limit duration','CPU used','CPU duration')
+    fields={}
+    for key,value in re.findall(r'^([A-Za-z][A-Za-z /]*):[ \t]*(.*)$','\n'.join(raw.splitlines()[:60]),re.M):
+        if key not in names:continue
+        if key in fields:raise ValueError('duplicate CPU resource field: '+key)
+        fields[key]=value.strip()
+    if any(key not in fields for key in names):raise ValueError('incomplete CPU resource evidence')
+    name,b=fields['Command'],fields['Identifier']
+    if ((name==process)!=(b==bundle) or header.get('app_name')!=name or header.get('bundleID')!=b
+            or fields['Path'].rsplit('/',1)[-1]!=name):raise ValueError('CPU resource identity conflict')
+    if b!=bundle:return None
+    when=timestamp(fields['End time']);begin=timestamp(fields['Date/Time'])
+    if begin>=when or abs((timestamp(header.get('timestamp'))-when).total_seconds())>2:raise ValueError('CPU resource timestamp conflict')
+    if fields['Event']!='cpu usage' or fields['Action taken']!='none':raise ValueError('unsupported CPU resource disposition')
+    if not fields['PID'].isdigit() or int(fields['PID'])<=0:raise ValueError('CPU resource PID missing')
+    def seconds(key):
+        value=fields[key]
+        if not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?s',value) or float(value[:-1])<=0:raise ValueError('invalid CPU resource '+key)
+        return float(value[:-1])
+    return dict(category='cpu_resource_warning',timestamp=when.isoformat(),startedAt=begin.isoformat(),pid=int(fields['PID']),
+                actionTaken='none',cpuUsedSeconds=seconds('CPU used'),cpuLimitSeconds=seconds('CPU limit'),
+                limitDurationSeconds=seconds('Limit duration'),cpuDurationSeconds=seconds('CPU duration'),format='ips_202_microstackshots')
+
 def parse(raw,bundle,process,target_pids=None,window_started=None):
     if not raw.lstrip().startswith('{'):return parse_legacy(raw,bundle,process)
     decoder=json.JSONDecoder(); first,pos=decoder.raw_decode(raw.lstrip()); tail=raw.lstrip()[pos:].strip()
     if not isinstance(first,dict):raise ValueError('unsupported report header')
     bug=str(first.get('bug_type'))
+    if bug=='202' and not tail.startswith('{'):return parse_cpu_resource(first,tail,bundle,process)
     if bug in ('109','309') and not tail.startswith('{'):return parse_legacy(tail,bundle,process,first)
     if bug not in ('309','298'):raise ValueError('unsupported report type')
     body,pos=decoder.raw_decode(tail)
@@ -169,7 +196,7 @@ def recognized_system_analytics(name, raw):
 
 def assess(baseline, post, bundle, process, started, ended,target_pids=None):
     result=dict(schema_version=1,status='not_evaluated',collection='incomplete',scope=SCOPE,
-                bundleId=bundle,process=process,startedAt=started,endedAt=ended,findings=[],errors=[],
+                bundleId=bundle,process=process,startedAt=started,endedAt=ended,findings=[],resourceWarnings=[],errors=[],
                 baselineCount=len(baseline) if isinstance(baseline,dict) else None,
                 postCount=len(post) if isinstance(post,dict) else None,excludedCount=0,
                 provenance='pymobiledevice3 CrashReportsManager.afc read-only snapshot')
@@ -193,7 +220,8 @@ def assess(baseline, post, bundle, process, started, ended,target_pids=None):
                     if min(abs((when-begin).total_seconds()),abs((when-end).total_seconds()))<=2:raise ValueError('report near uncertain clock boundary')
                     if when<begin:result['excludedCount']+=1;continue
                     if when>end:raise ValueError('report timestamp beyond workload boundary')
-                    result['findings'].append(dict(path=name,sha256=hashlib.sha256(raw.encode()).hexdigest(),**event))
+                    key='resourceWarnings' if event.get('category')=='cpu_resource_warning' else 'findings'
+                    result[key].append(dict(path=name,sha256=hashlib.sha256(raw.encode()).hexdigest(),**event))
             except (ValueError,TypeError,AttributeError) as exc:result['errors'].append(dict(path=name,reason=str(exc)))
         result['collection']='complete' if not result['errors'] else 'incomplete'
     except (ValueError,TypeError) as exc:result['errors'].append(dict(reason=str(exc)))
@@ -315,11 +343,13 @@ def finish(settings, results, environment, baseline, started, ended, settle_seco
     for files in snapshots:merged.update(files)
     result=assess(baseline,merged if len(snapshots)==2 else None,settings['bundle_id'],settings['process'],started,ended,target_pids=target_pids)
     # An event seen in the first snapshot must survive even if the second fails.
-    findings={}
+    findings={};resource_warnings={}
     for files in snapshots+partial_snapshots:
         partial=assess(baseline if isinstance(baseline,dict) else {},files,settings['bundle_id'],settings['process'],started,ended,target_pids=target_pids)
         for event in partial['findings']:findings[(event['path'],event['sha256'])]=event
+        for event in partial['resourceWarnings']:resource_warnings[(event['path'],event['sha256'])]=event
     if findings:result['findings']=list(findings.values());result['status']='failed'
+    if resource_warnings:result['resourceWarnings']=list(resource_warnings.values())
     if error and error.startswith('KeyboardInterrupt'):result['interrupted']=True
     if error:result['errors'].append({'reason':error});result['collection']='incomplete'
     if len(snapshots)==2 and snapshots[0]!=snapshots[1]:

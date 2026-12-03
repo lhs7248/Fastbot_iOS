@@ -13,6 +13,21 @@ def ips(**changes):
     body.update(changes)
     return json.dumps({'app_name':body['procName'],'bug_type':'309','timestamp':'2026-10-28 08:05:00.000 +0800','bundleID':body.get('bundleInfo',{}).get('CFBundleIdentifier')})+'\n'+json.dumps(body,indent=2)
 
+def cpu_resource(action='none'):
+    return json.dumps(dict(app_name='App',bug_type='202',timestamp='2026-10-28 08:05:00.00 +0800',bundleID='app.test'))+'''\nDate/Time:        2026-10-28 08:02:22.000 +0800
+End time:         2026-10-28 08:05:00.000 +0800
+Command:          App
+Path:             /fixture/App.app/App
+Identifier:       app.test
+PID:              123
+Event:            cpu usage
+Action taken:     '''+action+'''
+CPU limit:        90s
+Limit duration:   180s
+CPU used:         90s
+CPU duration:     158s
+'''
+
 class NativeTests(unittest.TestCase):
     def assess(self, files, baseline=None):
         from native_crash import assess
@@ -37,6 +52,14 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(self.assess({'App.crash':'Process: App [123]\nException Type: EXC_BAD_ACCESS'})['status'],'not_evaluated')
     def test_failure_wins_over_incomplete(self):
         self.assertEqual(self.assess({'a.ips':ips(),'b.ips':'{'})['status'],'failed')
+    def test_nonfatal_cpu_resource_warning_is_preserved_separately(self):
+        result=self.assess({'App.cpu_resource.ips':cpu_resource()})
+        self.assertEqual(result['status'],'passed')
+        self.assertEqual(result['findings'],[])
+        self.assertEqual(result['resourceWarnings'][0]['category'],'cpu_resource_warning')
+        self.assertEqual(result['resourceWarnings'][0]['cpuUsedSeconds'],90)
+        self.assertEqual(self.assess({'a.ips':cpu_resource('terminated')})['status'],'not_evaluated')
+        self.assertEqual(self.assess({'a.ips':cpu_resource(),'b.ips':ips()})['status'],'failed')
     def test_collection_no_lock_does_not_launch(self):
         from native_crash import snapshot
         with tempfile.TemporaryDirectory() as d,patch('native_crash.subprocess.Popen') as launch:
@@ -62,6 +85,12 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(ios_acceptance(config,report,{}, {})['gates']['stability']['status'],'failed')
 
 class NativeLifecycleTests(unittest.TestCase):
+    def test_nonfatal_resource_evidence_survives_partial_post_collection(self):
+        from native_crash import finish
+        with tempfile.TemporaryDirectory() as d,patch('native_crash.snapshot',side_effect=[{'a.ips':cpu_resource()},OSError('export failed')]),patch('native_crash.time.sleep'):
+            result=finish({'bundle_id':'app.test','process':'App'},Path(d),{}, {},START,END)
+            self.assertEqual(result['status'],'not_evaluated')
+            self.assertEqual(result['resourceWarnings'][0]['category'],'cpu_resource_warning')
     def test_bounded_post_snapshots_do_not_hide_first_crash_on_export_failure(self):
         from native_crash import finish
         with tempfile.TemporaryDirectory() as d,patch('native_crash.snapshot',side_effect=[{'a.ips':ips()},OSError('export failed')]),patch('native_crash.time.sleep'):
@@ -78,6 +107,15 @@ class NativeLifecycleTests(unittest.TestCase):
             self.assertEqual(finish({'bundle_id':'app.test','process':'App'},Path(d),{}, {},START,END)['status'],'not_evaluated')
 
 class NativeHtmlTests(unittest.TestCase):
+    def test_nonfatal_resource_warning_is_visible_without_crash_category(self):
+        from performance.report import generate_report
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); (root/'native-crash').mkdir()
+            native=NativeTests().assess({'App.cpu_resource.ips':cpu_resource()})
+            (root/'run-summary.json').write_text(json.dumps({'nativeCrash':native,'platform':'ios'}))
+            (root/'native-crash/summary.json').write_text(json.dumps(native))
+            generate_report(root)
+            self.assertIn('CPU 资源告警（未终止）',(root/'report.html').read_text())
     def test_native_failure_has_banner_category_and_raw_link(self):
         from performance.report import generate_report
         with tempfile.TemporaryDirectory() as d:

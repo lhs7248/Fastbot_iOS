@@ -228,6 +228,11 @@ def render(root,platform,run,summary=None,rows=None):
     def formatted(value,unit='',digits=0):
         return (('%.*f'%(digits,value))+unit) if type(value) in (int,float) and math.isfinite(value) else '未评估'
     overview_cards=[('实际原生时长',formatted(duration/60 if type(duration) in (int,float) else None,' min',2)),('业务页',str(bp) if bp is not None else '未评估'),('不同详情',str(details) if type(details) is int else '未评估'),('系统故障候选记录（未去重事故）',fault_text),('CPU区间均值最大值·单核100%',formatted(max(cpu_values) if cpu_values else None,'%',1)),('内存采样覆盖',formatted(coverage*100 if type(coverage) in (int,float) else None,'%',1)),('首段前5点均值',formatted(baseline_value,' MiB',1)),('内存峰值',formatted(max(values) if values else None,' MiB',1))]
+    if platform=='ios':
+        native=run.get('nativeCrash',{})
+        warnings=native.get('resourceWarnings') if isinstance(native,dict) else None
+        warning_count=str(len(warnings)) if isinstance(warnings,list) and (warnings or native.get('collection')=='complete') else '未评估'
+        overview_cards.append(('CPU 资源告警（未终止）',warning_count))
     verdict={'passed':'本轮工具验收通过','failed':'本轮工具验收未通过','not_evaluated':'本轮证据不足，尚未评估'}.get(status,'本轮尚未评估')
     failed=acceptance.get('tool_acceptance',{}).get('failed_gates',[])
     missing=acceptance.get('tool_acceptance',{}).get('incomplete_gates',[])
