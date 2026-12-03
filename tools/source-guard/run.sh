@@ -17,3 +17,6 @@ clang -fobjc-arc -framework Foundation -I "$ROOT/Fastbot-iOS/SourceEngine" "$ROO
 
 clang -fobjc-arc -framework Foundation -I "$ROOT/Fastbot-iOS/SourceEngine" "$ROOT/tools/source-guard/backtrack_test.m" "$ROOT/Fastbot-iOS/SourceEngine/FBExplorationGuard.m" -o "$BIN"
 "$BIN"
+
+clang -fobjc-arc -framework Foundation -I "$ROOT/Fastbot-iOS/SourceEngine" "$ROOT/tools/source-guard/graph_test.m" "$ROOT/Fastbot-iOS/SourceEngine/FBExplorationGraph.m" "$ROOT/Fastbot-iOS/SourceEngine/FBTreeAdapter.m" -o "$BIN"
+"$BIN"

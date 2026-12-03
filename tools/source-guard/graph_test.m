@@ -1,0 +1,79 @@
+#import "FBExplorationGraph.h"
+#import "FBTreeAdapter.h"
+
+static NSDictionary *page(NSString *title, NSString *row, NSString *exitID) {
+    NSArray *children = @[
+        @{@"kind":@"staticText",@"frame":@[@90,@44,@140,@35],@"label":title},
+        @{@"kind":@"cell",@"frame":@[@10,@120,@260,@34],@"label":row},
+        @{@"kind":@"button",@"frame":@[@10,@180,@55,@36],@"identifier":exitID,@"label":@"Next"}
+    ];
+    return [FBTreeAdapter pageFromSnapshot:@{@"kind":@"other",@"frame":@[@0,@0,@320,@640],@"children":children} bundleID:@"sample"];
+}
+static NSDictionary *tab(NSString *name, BOOL selected, int x) {
+    return @{@"entryToken":name,@"navigationTabID":name,@"navigationSelected":@(selected),@"clickable":@YES,
+             @"bounds":@[@(x),@500,@(x+40),@540],@"originalBounds":@[@(x),@500,@(x+40),@540]};
+}
+static NSDictionary *root(NSString *name, BOOL third) {
+    NSMutableArray *items = [@[tab(@"a",[name isEqual:@"a"],0),tab(@"b",[name isEqual:@"b"],60)] mutableCopy];
+    if (third) [items addObject:tab(@"c",NO,120)];
+    return @{@"structureToken":name,@"instanceToken":@"one",@"candidates":items};
+}
+static NSDictionary *click(int x) {
+    return @{@"act":@"CLICK",@"pos":@[@(x),@500,@(x+40),@540]};
+}
+int main(void) {
+    @autoreleasepool {
+        NSDictionary *one = page(@"Items 1",@"A",@"next"), *two = page(@"Items 2",@"B",@"next");
+        NSCAssert([one[@"structureToken"] isEqual:two[@"structureToken"]], @"records must merge");
+        NSCAssert(![one[@"instanceToken"] isEqual:two[@"instanceToken"]], @"instances must differ");
+        NSCAssert(![one[@"structureToken"] isEqual:page(@"Items 1",@"A",@"edit")[@"structureToken"]], @"different exits");
+        NSCAssert(![one[@"structureToken"] isEqual:page(@"Reports",@"A",@"next")[@"structureToken"]], @"different headers");
+        FBExplorationGraph *scrollGraph = [[FBExplorationGraph alloc] initWithPolicy:@"shadow" history:nil];
+        NSMutableDictionary *list = [root(@"a",NO) mutableCopy];
+        NSDictionary *scroll = @{@"entryToken":@"list",@"scrollable":@YES,@"scrollDirections":@[@"SCROLL_TOP_DOWN"],
+                                 @"bounds":@[@0,@100,@300,@450],@"originalBounds":@[@0,@100,@300,@450]};
+        list[@"candidates"] = [list[@"candidates"] arrayByAddingObject:scroll];
+        [scrollGraph observe:list blocked:@[] time:0];
+        [scrollGraph record:@{@"act":@"SCROLL_TOP_DOWN",@"pos":scroll[@"bounds"]} executed:YES reason:@"" time:1 planned:NO];
+        list[@"candidates"] = [list[@"candidates"] arrayByAddingObject:tab(@"new-row",NO,120)];
+        [scrollGraph observe:list blocked:@[] time:2];
+        NSCAssert([scrollGraph.summary[@"reached"] integerValue] == 1 && ![scrollGraph.summary[@"edges"] integerValue], @"same-scene discovery is not a transition");
+        FBExplorationGraph *adaptive = [[FBExplorationGraph alloc] initWithPolicy:@"adaptive" history:nil];
+        [adaptive observe:root(@"a",NO) blocked:@[] time:0];
+        for (int window=1; window<=4; ++window) {
+            [adaptive record:click(60) executed:YES reason:@"" time:window*300-1 planned:NO];
+            NSDictionary *event = [adaptive observe:root(@"a",NO) blocked:@[] time:window*300];
+            NSCAssert([event[@"phase"] isEqual:window==4 ? @"pressure" : @"explore"], @"three low-growth windows");
+        }
+        NSDictionary *fresh = [adaptive observe:root(@"a",YES) blocked:@[] time:1201];
+        NSCAssert([fresh[@"phase"] isEqual:@"explore"], @"new frontier restores breadth");
+        for (NSString *policy in @[@"shadow",@"frontier",@"adaptive"]) {
+            FBExplorationGraph *g = [[FBExplorationGraph alloc] initWithPolicy:policy history:nil];
+            [g observe:root(@"a",YES) blocked:@[] time:0];
+            NSCAssert(([g maskForPlanWithAllowedExclusions:@[]] == nil) == [policy isEqual:@"shadow"], @"passive mode");
+            [g record:click(60) executed:NO reason:@"rejected" time:1 planned:NO];
+            [g observe:root(@"b",NO) blocked:@[] time:2];
+            NSCAssert(![g.summary[@"edges"] integerValue], @"rejection cannot become an edge");
+            [g record:click(0) executed:YES reason:@"" time:3 planned:NO];
+            [g invalidate];
+            [g observe:root(@"a",YES) blocked:@[] time:4];
+            NSCAssert(![g.summary[@"edges"] integerValue], @"interrupted pending");
+            [g record:click(60) executed:YES reason:@"" time:5 planned:NO];
+            [g observe:root(@"b",NO) blocked:@[] time:6];
+            [g record:click(0) executed:YES reason:@"" time:7 planned:NO];
+            [g observe:root(@"a",YES) blocked:@[] time:8];
+            [g observe:root(@"b",NO) blocked:@[] time:9];
+            NSCAssert([g.summary[@"edges"] integerValue] == 2 && [g.summary[@"outcomes"][@"confirmed"] integerValue]==2, @"settle once");
+            NSCAssert([g.recommendation[@"path"] count] == 1, @"plan through verified root to untried tab");
+            NSCAssert(![g maskForPlanWithAllowedExclusions:@[click(0)]], @"honor restrictions");
+            [g record:click(0) executed:YES reason:@"" time:10 planned:YES];
+            [g observe:root(@"b",NO) blocked:@[] time:11];
+            [g record:click(0) executed:NO reason:@"rejected" time:12 planned:YES];
+            [g observe:root(@"b",NO) blocked:@[] time:13];
+            NSCAssert(!g.recommendation, @"repeated failure cools route");
+            [g observe:root(@"b",NO) blocked:@[] time:60];
+            NSCAssert(g.recommendation, @"cooldown expires");
+        }
+    }
+    return 0;
+}
