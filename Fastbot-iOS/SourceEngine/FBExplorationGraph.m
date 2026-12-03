@@ -243,6 +243,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
     }
     self.visible = [NSMutableDictionary dictionary];
     self.allOperations = [NSMutableSet set];
+    NSSet *blockedOperations = [NSSet setWithArray:blocked ?: @[]];
     NSUInteger added = 0, clipped = 0;
     for (NSDictionary *c in page[@"candidates"]) {
         BOOL cropped = ![c[@"originalBounds"] isEqual:c[@"bounds"]];
@@ -263,12 +264,12 @@ static void increment(NSMutableDictionary *row, NSString *key) {
                            @"safe":@(c[@"navigationTabID"] != nil || [act hasPrefix:@"SCROLL_"])} mutableCopy];
                 if (c[@"navigationTabID"]) entry[@"tab"] = c[@"entryToken"];
                 self.entries[key] = entry;
-                if (![blocked containsObject:op]) ++added;
+                if (![blockedOperations containsObject:op]) ++added;
             }
             entry[@"last"] = @(now);
             entry[@"root"] = @(tab != nil);
             entry[@"sourceHeader"] = self.headerToken;
-            entry[@"blocked"] = @([blocked containsObject:op]);
+            entry[@"blocked"] = @([blockedOperations containsObject:op]);
             self.visible[key] = op;
         }
     }

@@ -110,6 +110,7 @@ static NSString *operationKey(NSDictionary *a) {
 @property(nonatomic) BOOL selectingExhaustedExit;
 @property(nonatomic, strong) NSDictionary *awaitingParent;
 @property(nonatomic) NSArray *currentCandidates;
+@property(nonatomic, strong) NSDictionary *candidateBoundsIndex;
 @property(nonatomic) NSMutableDictionary *semanticAttempts, *semanticNoEffects;
 @property(nonatomic, copy) NSString *exhaustionFingerprint;
 @property(nonatomic) NSTimeInterval exhaustionStarted;
@@ -234,6 +235,7 @@ static NSString *operationKey(NSDictionary *a) {
     NSArray *previousCandidates = self.currentCandidates;
     self.activity=activity;
     self.currentCandidates=page[@"candidates"] ?: @[];
+    self.candidateBoundsIndex=nil;
     NSString *selectedTab = nil;
     for (NSDictionary *candidate in self.currentCandidates) {
         if (![candidate[@"navigationSelected"] boolValue]) continue;
@@ -297,10 +299,28 @@ static NSString *operationKey(NSDictionary *a) {
     return [c[@"recognition"] isEqual:@"inferred_header_back"] ||
         [@[@"返回",@"Back",@"关闭",@"Close",@"取消",@"Cancel"] containsObject:c[@"label"] ?: @""];
 }
+- (NSArray *)candidatesMatchingOperation:(NSDictionary *)action inCandidates:(NSArray *)candidates {
+    // The page snapshot is immutable during one decision. Preserve all
+    // candidates sharing a position so ambiguous semantic labels remain ambiguous.
+    if (candidates != self.currentCandidates) return candidates;
+    if (!self.candidateBoundsIndex) {
+        NSMutableDictionary *index = [NSMutableDictionary dictionary];
+        for (NSDictionary *candidate in candidates) {
+            NSArray *bounds = operation(@{@"act":@"CLICK",@"pos":candidate[@"bounds"] ?: @[]})[@"pos"];
+            if (!bounds) continue;
+            NSMutableArray *matches = index[bounds];
+            if (!matches) index[bounds] = matches = [NSMutableArray array];
+            [matches addObject:candidate];
+        }
+        self.candidateBoundsIndex = index;
+    }
+    NSArray *pos = action[@"pos"];
+    return pos ? self.candidateBoundsIndex[pos] ?: @[] : @[];
+}
 - (NSString *)semanticKey:(NSDictionary *)a candidates:(NSArray *)candidates {
     if(![a[@"act"] isEqual:@"CLICK"] || !self.activity.length)return nil;
     NSMutableSet *labels=[NSMutableSet set];
-    for(NSDictionary *c in candidates) {
+    for(NSDictionary *c in [self candidatesMatchingOperation:a inCandidates:candidates]) {
         NSDictionary *op=operation(@{@"act":@"CLICK",@"pos":c[@"bounds"] ?: @[]});
         if([c[@"clickable"] boolValue] && [op isEqual:a] && ![self navigationCandidate:c] && s(c[@"label"]).length)
             [labels addObject:s(c[@"label"])];
@@ -312,7 +332,7 @@ static NSString *operationKey(NSDictionary *a) {
     NSString *click=[self semanticKey:a candidates:candidates];if(click)return [@"click:" stringByAppendingString:click];
     if(!self.activity.length || ![a[@"act"] hasPrefix:@"SCROLL_"])return nil;
     NSMutableSet *identities=[NSMutableSet set];
-    for(NSDictionary *c in candidates){
+    for(NSDictionary *c in [self candidatesMatchingOperation:a inCandidates:candidates]){
         if(![c[@"scrollable"] boolValue] || ![c[@"nativePath"] isKindOfClass:NSArray.class] || ![c[@"nativePath"] count])continue;
         if([operation(@{@"act":a[@"act"],@"pos":c[@"bounds"] ?: @[]}) isEqual:a])
             [identities addObject:[NSString stringWithFormat:@"%@|%@|%@|%@",self.activity,a[@"act"],c[@"type"] ?: @0,c[@"nativePath"]]];
@@ -329,7 +349,7 @@ static NSString *operationKey(NSDictionary *a) {
             ![self.effectiveRoutes containsObject:pair] && !self.noEffects[pair] && !self.transientRejections[pair] &&
             ![self.semanticAttempts[[self semanticKey:a candidates:candidates] ?: @""] unsignedIntegerValue]) {
             BOOL navigation=NO;
-            for(NSDictionary *c in candidates)if([self navigationCandidate:c] && [operation(@{@"act":@"CLICK",@"pos":c[@"bounds"] ?: @[]}) isEqual:a])navigation=YES;
+            for(NSDictionary *c in [self candidatesMatchingOperation:a inCandidates:candidates])if([self navigationCandidate:c] && [operation(@{@"act":@"CLICK",@"pos":c[@"bounds"] ?: @[]}) isEqual:a])navigation=YES;
             if (!navigation) {
                 untried=YES;
                 if ([a[@"act"] isEqual:@"CLICK"]) untriedClick=YES;
@@ -344,7 +364,7 @@ static NSString *operationKey(NSDictionary *a) {
             // New scroll operations can appear after a layout change. Only a
             // fresh non-navigation click may defer the reviewed exit.
             if (untriedClick && [a[@"act"] isEqual:@"CLICK"]) {
-                for (NSDictionary *c in candidates)
+                for (NSDictionary *c in [self candidatesMatchingOperation:a inCandidates:candidates])
                     if ([self navigationCandidate:c] &&
                         [operation(@{@"act":@"CLICK",@"pos":c[@"bounds"] ?: @[]}) isEqual:a]) defer=YES;
             }

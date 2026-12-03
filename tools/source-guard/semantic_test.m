@@ -75,6 +75,20 @@ static int checkPreferredRouteRespectsPermanentBlocks(void) {
     return 0;
 }
 
+static double denseCost(NSUInteger count) {
+    NSMutableArray *items = [NSMutableArray array];
+    for (NSUInteger i=0; i<count; ++i) {
+        [items addObject:@{@"label":[NSString stringWithFormat:@"Row %lu",(unsigned long)i],
+                           @"clickable":@YES,@"bounds":@[@10,@(10+i*2),@80,@(12+i*2)]}];
+    }
+    FBExplorationGuard *guard = [FBExplorationGuard new];
+    [guard observePage:@{@"activityKey":@"app/header/List",@"pageKey":@"dense",@"candidates":items} inputVisible:NO];
+    NSTimeInterval start = NSProcessInfo.processInfo.systemUptime;
+    NSArray *excluded = [guard exclusionsForCandidates:items];
+    NSCAssert(!excluded.count,@"fresh dense candidates are not blocked");
+    return NSProcessInfo.processInfo.systemUptime-start;
+}
+
 int main(){@autoreleasepool{
  FBExplorationGuard *g=[FBExplorationGuard new];
  NSDictionary *(^candidate)(NSString*,int)=^NSDictionary*(NSString*n,int y){return @{@"label":n,@"clickable":@YES,@"bounds":@[@10,@(y),@110,@(y+40)]};};
@@ -90,5 +104,9 @@ int main(){@autoreleasepool{
  C(![ex containsObject:@{@"act":@"CLICK",@"pos":p[@"candidates"][1][@"bounds"]}]);
  C([ex containsObject:@{@"act":@"BACK"}]);
  if (checkReturnWithUntriedScroll() || checkPreferredRouteRespectsPermanentBlocks()) return 1;
+ double small=MIN(denseCost(150),denseCost(150));
+ double large=MIN(denseCost(750),denseCost(750));
+ NSLog(@"dense semantic lookup: 150=%.3fms 750=%.3fms",small*1000,large*1000);
+ C(large < MAX(.10,small*12));
  NSLog(@"semantic tests passed");
 }return 0;}
