@@ -61,8 +61,16 @@ static inline NSArray *FBInteractiveToolbar(NSArray *candidates, CGRect screen,
 // Call only after a visual card has been detected. Two adjacent, independently
 // verified buttons inside the card are required. Never choose an affirmative
 // action merely because it is the first visible button.
-static inline NSDictionary *FBCenteredDismissal(NSArray *candidates, CGRect screen,
-                                                BOOL (^hittable)(NSDictionary *)) {
+static inline BOOL FBMayConfirmNavigationExit(NSString *label) {
+    NSString *text = label.lowercaseString;
+    for (NSString *sensitive in @[@"登录",@"账号",@"账户",@"注销",@"删除",@"清空",@"支付",@"付款",@"订单",@"交易",@"数据",@"保存",@"提交",
+                                  @"account",@"sign out",@"log out",@"logout",@"delete",@"payment",@"order",@"transaction",@"data",@"save",@"submit"]) {
+        if ([text containsString:sensitive]) return NO;
+    }
+    return YES;
+}
+static inline NSDictionary *FBCenteredDismissalForExit(NSArray *candidates, CGRect screen,
+                                                       BOOL (^hittable)(NSDictionary *), BOOL preferExit) {
     if (CGRectIsEmpty(screen)) return nil;
     NSMutableArray *central = [NSMutableArray array];
     for (NSDictionary *c in candidates) {
@@ -88,8 +96,9 @@ static inline NSDictionary *FBCenteredDismissal(NSArray *candidates, CGRect scre
         double gap = MAX([x[0] doubleValue]-[z[2] doubleValue],[z[0] doubleValue]-[x[2] doubleValue]);
         if (fabs([x[1] doubleValue]-[z[1] doubleValue]) > .04*CGRectGetHeight(screen) ||
             gap < -3 || gap > .12*CGRectGetWidth(screen) || !hittable(a) || !hittable(b)) continue;
-        if (result && result != a) return nil;
-        result = a;
+        NSDictionary *choice = remain && preferExit && FBMayConfirmNavigationExit(other) && FBMayConfirmNavigationExit(label) ? b : a;
+        if (result && result != choice) return nil;
+        result = choice;
     }
     if (result) {
         NSUInteger matching = 0;
@@ -98,4 +107,8 @@ static inline NSDictionary *FBCenteredDismissal(NSArray *candidates, CGRect scre
         if (matching != 1) return nil;
     }
     return result;
+}
+static inline NSDictionary *FBCenteredDismissal(NSArray *candidates, CGRect screen,
+                                                BOOL (^hittable)(NSDictionary *)) {
+    return FBCenteredDismissalForExit(candidates,screen,hittable,NO);
 }

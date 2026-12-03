@@ -76,6 +76,10 @@ int main(int argc, const char **argv) {
         NSMutableDictionary *exit = [cancel mutableCopy]; exit[@"label"] = @"退出流程";
         NSMutableDictionary *stay = [confirm mutableCopy]; stay[@"label"] = @"继续流程";
         NSCAssert(FBCenteredDismissal(@[exit,stay],screen,visible) == stay, @"cancel exit without domain route");
+        NSCAssert(FBCenteredDismissalForExit(@[exit,stay],screen,visible,YES) == exit, @"confirmed regional exit honors exit pair");
+        exit[@"label"] = @"退出账号"; stay[@"label"] = @"继续使用";
+        NSCAssert(FBCenteredDismissalForExit(@[exit,stay],screen,visible,YES) == stay, @"account-related confirmation remains protected");
+        exit[@"label"] = @"退出流程";
         stay[@"label"] = @"立即提交";
         NSCAssert(!FBCenteredDismissal(@[exit,stay],screen,visible), @"no arbitrary confirmation");
         NSCAssert(FBInteractiveToolbar(pair, screen, visible).count == 2, @"interactive toolbar");

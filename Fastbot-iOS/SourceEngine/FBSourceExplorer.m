@@ -376,6 +376,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
     NSUInteger noEffectsAtCredentialProbe = 0;
     NSTimeInterval nextCredentialProbe = 0;
     NSTimeInterval longestActionSeconds = 0;
+    NSTimeInterval regionExitConfirmationUntil = 0;
     BOOL reserveLogged = NO;
     NSMutableSet *executedExcluded=[NSMutableSet set];
     NSArray *excludedModules=[NSJSONSerialization JSONObjectWithData:[(env[@"FASTBOT_BLOCKED_MODULES"] ?: @"[]") dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
@@ -614,7 +615,8 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                             });
                             return resolved && element != nil;
                         };
-                        NSDictionary *dismissal = FBCenteredDismissal(candidates, viewportFrame, verified);
+                        BOOL confirmRegionExit = CACurrentMediaTime() <= regionExitConfirmationUntil;
+                        NSDictionary *dismissal = FBCenteredDismissalForExit(candidates, viewportFrame, verified, confirmRegionExit);
                         if (dismissal) {
                             toolbarExit = [guard preferredExclusionsForCandidates:candidates labels:@[dismissal[@"label"]] reviewedBack:nil];
                             dismissingCard = toolbarExit != nil;
@@ -625,7 +627,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                                     runError = FBError(@"Verified dismissal failed to clear obstruction");
                                     break;
                                 }
-                                FBAudit(audit,@{@"kind":@"modal_observation",@"reason":@"verified_centered_dismissal"});
+                                FBAudit(audit,@{@"kind":@"modal_observation",@"reason":@"verified_centered_dismissal",@"regionalExitContext":@(confirmRegionExit)});
                             }
                         }
                         toolbar = dismissingCard ? nil : FBInteractiveToolbar(candidates, viewportFrame, verified);
@@ -966,6 +968,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     }
                 }
                 [business recordAction:action target:selectedTarget allowed:businessClickAllowed executed:executed atTime:CACurrentMediaTime()];
+                if (!dismissingCard) regionExitConfirmationUntil = executed && regionExit ? CACurrentMediaTime()+8 : 0;
                 longestActionSeconds = MAX(longestActionSeconds, CACurrentMediaTime()-started);
                 if(executed) {
                     finalSnapshotAvailable=NO;
