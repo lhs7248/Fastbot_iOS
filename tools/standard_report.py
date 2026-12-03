@@ -243,6 +243,8 @@ def render(root,platform,run,summary=None,rows=None):
             page+='<p>累计有效 '+formatted(ledger.get('effectiveSeconds'),' 秒',2)+' / '+formatted(ledger.get('requestedSeconds'),' 秒')+' · 故障段 '+str(sum(bool(x.get('crash')) for x in ledger.get('segments',[])))+'。续跑保留原有故障，以下覆盖仅对应当前段。</p>'
         page+='<p>确认 Tab '+formatted(metrics.get('confirmedTabs'))+' · 可比粗粒度场景 '+formatted(metrics.get('coarseScenes'))+' · 已确认模块锚点 '+formatted(graph.get('moduleAnchors'))+' · 已达入口 '+formatted(graph.get('reached'))+' / '+formatted(graph.get('entries'))+' · 循环动作 '+formatted(metrics.get('loops'))+' / '+formatted(metrics.get('executed'))+'</p>'
         page+='<p class="note">模块锚点仅计入从确认选中的 Tab 根页点击、确认进入不同稳定标题页面的记录；该口径无法代表全部业务模块。</p>'
+        if graph.get('entryFamilies') is not None:
+            page+='<p>归一化入口族 '+formatted(graph.get('reachedFamilies'))+' / '+formatted(graph.get('entryFamilies'))+' · 推断记录族 '+formatted(graph.get('recordFamilies'))+'（对应 '+formatted(graph.get('recordOperations'))+' 个精确操作）</p><p class="note">记录族仅用于结构化覆盖和收益估计，精确操作和真实到达证据独立保留。</p>'
         decision=metrics.get('decisionEvidence')
         if decision:
             page+='<p>全局建议 '+formatted(decision.get('recommendations'))+' · 介入动作 '+formatted(decision.get('appliedSelections'))+' · 实际执行 '+formatted(decision.get('executedSelections'))+' · 观测耗时 P95 '+formatted(decision.get('observationP95Ms'),' ms',2)+'</p>'

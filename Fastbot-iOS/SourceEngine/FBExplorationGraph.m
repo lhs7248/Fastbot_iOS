@@ -25,6 +25,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
 @property(nonatomic, strong) NSDictionary *pending, *recommendation, *history;
 @property(nonatomic, strong) NSMutableSet *scenes, *tabs, *arrivals, *windows;
 @property(nonatomic, strong) NSMutableSet *moduleAnchors;
+@property(nonatomic, strong) NSMutableSet *knownFamilies;
 @property(nonatomic, copy) NSString *headerToken;
 @property(nonatomic) NSUInteger sequence, deviations, visits, actions, loops, windowIndex, flatWindows;
 @property(nonatomic) double now, started, since, gain, suspendedUntil, retestSeconds;
@@ -48,6 +49,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
         _arrivals = [NSMutableSet set];
         _tabs = [NSMutableSet set];
         _moduleAnchors = [NSMutableSet set];
+        _knownFamilies = [NSMutableSet set];
         _totals = [NSMutableDictionary dictionary];
         _windows = [NSMutableSet set];
         _confirmedScenes = [NSMutableSet set];
@@ -245,7 +247,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
     self.visible = [NSMutableDictionary dictionary];
     self.allOperations = [NSMutableSet set];
     NSSet *blockedOperations = [NSSet setWithArray:blocked ?: @[]];
-    NSUInteger added = 0, clipped = 0;
+    NSUInteger added = 0, addedFamilies = 0, clipped = 0;
     for (NSDictionary *c in page[@"candidates"]) {
         BOOL cropped = ![c[@"originalBounds"] isEqual:c[@"bounds"]];
         if (cropped) ++clipped;
@@ -264,6 +266,9 @@ static void increment(NSMutableDictionary *row, NSString *key) {
                 entry = [@{@"source":self.scene, @"area":area, @"act":act, @"first":@(now),
                            @"safe":@(c[@"navigationTabID"] != nil || [act hasPrefix:@"SCROLL_"])} mutableCopy];
                 if (c[@"navigationTabID"]) entry[@"tab"] = c[@"entryToken"];
+                NSString *recordFamily = [act isEqual:@"CLICK"] ? c[@"recordFamilyToken"] : nil;
+                entry[@"family"] = recordFamily.length ? [NSString stringWithFormat:@"%@/CLICK/record:%@",self.scene,recordFamily] : key;
+                entry[@"recordFamily"] = @(recordFamily.length > 0);
                 self.entries[key] = entry;
                 if (![blockedOperations containsObject:op]) ++added;
             }
@@ -271,10 +276,14 @@ static void increment(NSMutableDictionary *row, NSString *key) {
             entry[@"root"] = @(tab != nil);
             entry[@"sourceHeader"] = self.headerToken;
             entry[@"blocked"] = @([blockedOperations containsObject:op]);
+            if (![entry[@"blocked"] boolValue] && ![self.knownFamilies containsObject:entry[@"family"]]) {
+                [self.knownFamilies addObject:entry[@"family"]];
+                ++addedFamilies;
+            }
             self.visible[key] = op;
         }
     }
-    if (added) {
+    if (addedFamilies) {
         [self.windows addObject:@"entry"];
         self.flatWindows = 0;
         self.phase = @"explore";
@@ -287,7 +296,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
     [self settlePending:tab stable:stable newEntries:added];
     self.recommendation = [self plan];
     return @{@"kind":@"frontier", @"observation":@(self.sequence), @"scene":self.scene, @"region":self.region,
-             @"instance":page[@"instanceToken"], @"confirmedEntry":self.confirmedEntry ?: @"", @"added":@(added), @"clipped":@(clipped),
+             @"instance":page[@"instanceToken"], @"confirmedEntry":self.confirmedEntry ?: @"", @"added":@(added), @"addedFamilies":@(addedFamilies), @"clipped":@(clipped),
              @"phase":self.phase, @"stage":self.stage, @"allocation":self.allocation, @"window":@(self.windowIndex), @"retestSeconds":@(self.retestSeconds), @"plan":self.recommendation ?: @{}, @"entries":self.visible.allKeys,
              @"discoveredTabs":@(self.tabs.count), @"reachedTabs":@(self.arrivals.count)};
 }
@@ -468,8 +477,13 @@ static void increment(NSMutableDictionary *row, NSString *key) {
 }
 - (NSDictionary *)summary {
     NSUInteger discovered = 0, reached = 0, untried = 0, rejected = 0, unresolved = 0;
+    NSMutableSet *families = [NSMutableSet set], *reachedFamilies = [NSMutableSet set], *recordFamilies = [NSMutableSet set];
+    NSUInteger recordOperations = 0;
     for (NSDictionary *e in self.entries.allValues) {
         if ([e[@"blocked"] boolValue] && !e[@"attempts"]) continue;
+        [families addObject:e[@"family"]];
+        if (e[@"arrivals"]) [reachedFamilies addObject:e[@"family"]];
+        if ([e[@"recordFamily"] boolValue]) { [recordFamilies addObject:e[@"family"]]; ++recordOperations; }
         ++discovered;
         if (e[@"arrivals"]) ++reached;
         else if (!e[@"attempts"]) ++untried;
@@ -479,7 +493,9 @@ static void increment(NSMutableDictionary *row, NSString *key) {
     return @{@"scenes":@(self.scenes.count), @"edges":@(self.edges.count), @"entries":@(discovered),
              @"reached":@(reached), @"untried":@(untried), @"onlyRejected":@(rejected),
              @"unconfirmed":@(unresolved), @"outcomes":self.totals, @"phase":self.phase,
-             @"tabs":@(self.tabs.count), @"reachedTabs":@(self.arrivals.count), @"moduleAnchors":@(self.moduleAnchors.count)};
+             @"tabs":@(self.tabs.count), @"reachedTabs":@(self.arrivals.count), @"moduleAnchors":@(self.moduleAnchors.count),
+             @"entryFamilies":@(families.count), @"reachedFamilies":@(reachedFamilies.count),
+             @"recordFamilies":@(recordFamilies.count), @"recordOperations":@(recordOperations)};
 }
 - (NSDictionary *)memory {
     NSMutableSet *verified = [NSMutableSet set];

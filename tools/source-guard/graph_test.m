@@ -50,6 +50,19 @@ int main(void) {
         NSDictionary *afterRestart = [modules observe:one blocked:@[] time:11];
         NSCAssert(![afterRestart[@"region"] isEqual:@"a"], @"restart cannot automatically inherit the previous region");
         NSCAssert(![afterRestart[@"confirmedEntry"] length], @"restart cannot form a business edge");
+        FBExplorationGraph *familyGraph = [[FBExplorationGraph alloc] initWithPolicy:@"shadow" history:nil];
+        NSMutableDictionary *rowA=[moduleEntry mutableCopy]; rowA[@"recordFamilyToken"]=@"family";
+        NSMutableDictionary *rowB=[moduleEntry mutableCopy]; rowB[@"entryToken"]=@"record-b"; rowB[@"recordFamilyToken"]=@"family";
+        rowB[@"bounds"]=rowB[@"originalBounds"]=@[@180,@500,@220,@540];
+        NSDictionary *rowPage=@{@"structureToken":@"records",@"instanceToken":@"one",@"activityKey":@"sample/header/Records",@"candidates":@[rowA,rowB]};
+        NSDictionary *rowFrame=[familyGraph observe:rowPage blocked:@[] time:0];
+        NSCAssert([rowFrame[@"added"] isEqual:@2] && [rowFrame[@"addedFamilies"] isEqual:@1], @"two exact operations one family");
+        [familyGraph record:click(120) executed:NO reason:@"rejected" time:1 planned:NO];
+        [familyGraph observe:rowPage blocked:@[] time:2];
+        NSCAssert([familyGraph.summary[@"reachedFamilies"] isEqual:@0], @"rejection cannot cover a family");
+        [familyGraph record:click(180) executed:YES reason:@"" time:3 planned:NO];
+        [familyGraph observe:one blocked:@[] time:4];
+        NSCAssert([familyGraph.summary[@"reachedFamilies"] isEqual:@1] && [familyGraph.summary[@"edges"] isEqual:@1], @"confirmed exact action may cover a family once");
         FBExplorationGraph *scrollGraph = [[FBExplorationGraph alloc] initWithPolicy:@"shadow" history:nil];
         NSMutableDictionary *list = [root(@"a",NO) mutableCopy];
         NSDictionary *scroll = @{@"entryToken":@"list",@"scrollable":@YES,@"scrollDirections":@[@"SCROLL_TOP_DOWN"],
