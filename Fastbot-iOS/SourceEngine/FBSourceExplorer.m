@@ -653,8 +653,10 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                                 [graph updateRetestHints:hints[@"entries"]];
                         }
                     }
-                    NSDictionary *observation = [graph observe:page blocked:[guard exclusionsForCandidates:candidates]
-                                                        time:CACurrentMediaTime()];
+                    NSTimeInterval graphStart = CACurrentMediaTime();
+                    NSMutableDictionary *observation = [[graph observe:page blocked:[guard exclusionsForCandidates:candidates]
+                                                        time:graphStart] mutableCopy];
+                    observation[@"graphObserveMs"] = @((CACurrentMediaTime()-graphStart)*1000);
                     FBAudit(audit, observation);
                     if ([strategy isEqual:@"adaptive"] && [observation[@"confirmedEntry"] length])
                         NSLog(@"FB_ROUTE %@ %@ %@", [[NSISO8601DateFormatter new] stringFromDate:NSDate.date],

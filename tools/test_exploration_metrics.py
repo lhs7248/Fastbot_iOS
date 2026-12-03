@@ -51,6 +51,20 @@ class ActionResultsTests(unittest.TestCase):
             path.write_text(json.dumps(dict(kind='graph_summary',graph={})))
             self.assertIsNone(measure(directory,{})['coverage']['module'])
 
+    def test_graph_cost_and_takeover_are_separate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory/'exploration').mkdir()
+            events = [dict(kind='frontier',plan={'step':'a'},graphObserveMs=5),
+                      dict(kind='frontier',plan={},graphObserveMs=20),
+                      dict(kind='action',executed=False,plannedStep='a')]
+            (directory/'exploration/exploration.jsonl').write_text('\n'.join(map(json.dumps,events)))
+            graph = measure(directory,{})['decisionEvidence']
+            self.assertEqual(graph['recommendations'],1)
+            self.assertEqual(graph['appliedSelections'],1)
+            self.assertEqual(graph['executedSelections'],0)
+            self.assertEqual(graph['observationP95Ms'],20)
+
 
 if __name__ == '__main__':
     unittest.main()

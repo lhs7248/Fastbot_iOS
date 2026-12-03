@@ -2,6 +2,7 @@
 import collections
 import datetime
 import json
+import math
 import re
 from pathlib import Path
 
@@ -102,6 +103,8 @@ def measure(directory, summary):
     start = anchor_time = exit_time = area = first_switch = first_exit = None
     elapsed = float(summary.get('elapsedSeconds') or 0)
     graph = None
+    graph_samples = []
+    graph_observations = recommendations = applied = applied_executed = 0
     decision_counts = collections.Counter()
     seconds = 0
     for event in events:
@@ -134,6 +137,11 @@ def measure(directory, summary):
             sequences.append([])
         elif kind == 'frontier':
             entries.update(event.get('entries', []))
+            graph_observations += 1
+            recommendations += bool((event.get('plan') or {}).get('step'))
+            cost = event.get('graphObserveMs')
+            if type(cost) in (int, float) and math.isfinite(cost) and cost >= 0:
+                graph_samples.append(cost)
         elif kind == 'graph_summary':
             graph = event['graph']
         elif kind == 'region_decision':
@@ -146,6 +154,9 @@ def measure(directory, summary):
                 exit_time = None
         elif kind == 'action':
             observed += 1
+            if event.get('plannedStep'):
+                applied += 1
+                applied_executed += event.get('executed') is True
             if not event.get('structureToken'):
                 missing += 1
             if not event.get('executed'):
@@ -173,6 +184,13 @@ def measure(directory, summary):
     coverage = dict(region=len(tabs) if tabs else None, module=(graph or {}).get('moduleAnchors'),
                     scene=len(structures) if structures else None,
                     transition=results['confirmedTransitions'], instance=len(instances) if instances else None)
+    decision_evidence = None
+    if graph_observations:
+        graph_samples.sort()
+        decision_evidence = dict(observations=graph_observations, recommendations=recommendations,
+                                 appliedSelections=applied, executedSelections=applied_executed,
+                                 observationSampleCount=len(graph_samples),
+                                 observationP95Ms=graph_samples[math.ceil(.95*len(graph_samples))-1] if graph_samples else None)
     return dict(effectiveSeconds=elapsed, executed=executed, rejected=rejected, noEffect=unchanged,
                 unresolved=unknown, loops=loops, loopRatio=loops/executed if executed else None,
                 invalidRatio=(rejected+unchanged)/(rejected+effects) if rejected+effects else None,
@@ -181,7 +199,8 @@ def measure(directory, summary):
                 missingStructureRatio=missing/observed if observed else None, confirmedTabs=len(tabs),
                 firstEntry=first_entry, firstSwitch=first_switch, firstExit=first_exit, exitToArrival=escapes, decisions=dict(decision_counts),
                 longestRegion=max(stays, default=None), curve=curve, graph=graph,
-                finalSnapshot=summary.get('finalSnapshotAvailable'), actionResults=results, coverage=coverage)
+                finalSnapshot=summary.get('finalSnapshotAvailable'), actionResults=results, coverage=coverage,
+                decisionEvidence=decision_evidence)
 
 
 if __name__ == '__main__':
