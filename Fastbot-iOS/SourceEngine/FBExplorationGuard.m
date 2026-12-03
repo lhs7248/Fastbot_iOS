@@ -580,6 +580,16 @@ static NSString *sceneKey(NSDictionary *page) {
     if (repeatedSource && ![self.exitSources containsObject:[@"alternate:" stringByAppendingString:self.currentPageKey]] &&
         now - self.exitStarted < 20 && self.exitAttempts < 10) {
         NSMutableArray *mask = [[self exhaustedExitExclusionsForCandidates:candidates] mutableCopy];
+        NSDictionary *back = @{@"act":@"BACK"};
+        if ([self.exitSources containsObject:[@"native:" stringByAppendingString:self.currentPageKey]] &&
+            mask && ![mask containsObject:back]) {
+            for (NSDictionary *operation in [self availableOperations:candidates])
+                if (![mask containsObject:operation]) [mask addObject:operation];
+            ++self.exitAttempts;
+            [self.exitSources addObject:[@"alternate:" stringByAppendingString:self.currentPageKey]];
+            self.regionDecision = @"alternate_exit";
+            return mask;
+        }
         [mask addObject:@{@"act":@"BACK"}];
         for (NSDictionary *candidate in candidates) {
             if (![self navigationCandidate:candidate] || ![candidate[@"clickable"] boolValue]) continue;
@@ -604,7 +614,21 @@ static NSString *sceneKey(NSDictionary *page) {
         self.regionDecision = @"exit_unavailable";
         return nil;
     }
-    if (!self.rootVisible) [self.exitSources addObject:self.currentPageKey];
+    if (!self.rootVisible) {
+        [self.exitSources addObject:self.currentPageKey];
+        for (NSDictionary *candidate in candidates) {
+            if (![self navigationCandidate:candidate] || ![candidate[@"clickable"] boolValue] ||
+                ![@[@"inferred_header_back",@"native_role"] containsObject:candidate[@"recognition"] ?: @""]) continue;
+            NSDictionary *click = operation(@{@"act":@"CLICK", @"pos":candidate[@"bounds"] ?: @[]});
+            if (click && ![allowedExit containsObject:click]) {
+                NSMutableOrderedSet *preferred = [NSMutableOrderedSet orderedSetWithArray:allowedExit];
+                [preferred addObject:@{@"act":@"BACK"}];
+                allowedExit = preferred.array;
+                [self.exitSources addObject:[@"native:" stringByAppendingString:self.currentPageKey]];
+                break;
+            }
+        }
+    }
     ++self.exitAttempts;
     if (!self.regionDecision) self.regionDecision = self.rootVisible ? @"rotate" : @"ascend";
     return allowedExit;
