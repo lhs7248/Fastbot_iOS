@@ -27,6 +27,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
 @property(nonatomic, strong) NSMutableSet *moduleAnchors;
 @property(nonatomic, strong) NSMutableSet *knownFamilies;
 @property(nonatomic, strong) NSMutableSet *familyTransitions;
+@property(nonatomic, strong) NSMutableDictionary *tabFailures, *tabCooldowns;
 @property(nonatomic, copy) NSString *headerToken;
 @property(nonatomic) NSUInteger sequence, deviations, visits, actions, loops, windowIndex, flatWindows;
 @property(nonatomic) double now, started, since, gain, suspendedUntil, retestSeconds;
@@ -52,6 +53,8 @@ static void increment(NSMutableDictionary *row, NSString *key) {
         _moduleAnchors = [NSMutableSet set];
         _knownFamilies = [NSMutableSet set];
         _familyTransitions = [NSMutableSet set];
+        _tabFailures = [NSMutableDictionary dictionary];
+        _tabCooldowns = [NSMutableDictionary dictionary];
         _totals = [NSMutableDictionary dictionary];
         _windows = [NSMutableSet set];
         _confirmedScenes = [NSMutableSet set];
@@ -111,6 +114,14 @@ static void increment(NSMutableDictionary *row, NSString *key) {
     increment(entry, @"failures");
     entry[@"failure"] = reason;
     increment(entry, @"consecutive");
+    NSString *tab = entry[@"tab"];
+    if (tab && ![self.arrivals containsObject:tab]) {
+        increment(self.tabFailures,tab);
+        if ([self.tabFailures[tab] unsignedIntegerValue]>=2) {
+            self.tabCooldowns[tab]=@(self.now+45);
+            self.tabFailures[tab]=@0;
+        }
+    }
     if ([entry[@"consecutive"] integerValue] >= 2) {
         entry[@"until"] = @(self.now + 45);
         entry[@"consecutive"] = @0;
@@ -236,7 +247,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
         self.region = area;
         if (!self.regions[area]) { self.regions[area] = [NSMutableDictionary dictionary]; self.gain += 8; }
     }
-    if (tab) [self.arrivals addObject:tab];
+    if (tab) { [self.arrivals addObject:tab]; [self.tabFailures removeObjectForKey:tab]; [self.tabCooldowns removeObjectForKey:tab]; }
     self.headerToken = page[@"headerToken"] ?: @"";
     self.scene = [area stringByAppendingFormat:@"/%@",page[@"structureToken"]];
     if (![self.scenes containsObject:self.scene] && self.scenes.count < 1024) {
@@ -354,7 +365,8 @@ static void increment(NSMutableDictionary *row, NSString *key) {
     self.pending = @{@"entry":key, @"sequence":@(self.sequence), @"time":@(time)};
 }
 - (BOOL)available:(NSDictionary *)entry {
-    return entry && ![entry[@"blocked"] boolValue] && [entry[@"until"] doubleValue] <= self.now;
+    return entry && ![entry[@"blocked"] boolValue] && [entry[@"until"] doubleValue] <= self.now &&
+        (!entry[@"tab"] || [self.tabCooldowns[entry[@"tab"]] doubleValue] <= self.now);
 }
 - (NSDictionary *)plan {
     if (self.now < self.suspendedUntil) return nil;
@@ -408,7 +420,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
                   fmod(self.now-self.started,300) >= 30;
     for (NSString *key in [self.entries.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
         NSDictionary *entry = self.entries[key];
-        NSString *source = entry[@"source"], *area = entry[@"area"];
+        NSString *source = entry[@"source"], *area = entry[@"tab"] ?: entry[@"area"];
         if (!cost[source] || ![self available:entry] || ([source isEqual:self.scene] && !self.visible[key])) continue;
         NSMutableDictionary *group = areas[area];
         if (!group) areas[area] = group = [NSMutableDictionary dictionary];
@@ -435,6 +447,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
             group[@"priority"] = @(priority);
             group[@"target"] = key;
             group[@"anomaly"] = @(anomaly);
+            group[@"newTab"] = @(newTab);
         }
     }
     NSDictionary *best = nil;
@@ -448,7 +461,8 @@ static void increment(NSMutableDictionary *row, NSString *key) {
         double l = [stats[@"loopRate"] doubleValue], c = MIN(1,[cost[source] doubleValue]/45);
         double bonus = .4 * sqrt(log(1+self.visits)/(1+n));
         double score = q + bonus + .6*u - .5*l - .3*c;
-        double rank = score;
+        double tabNoveltyBonus = [g[@"newTab"] boolValue] ? .5 : 0;
+        double rank = score + tabNoveltyBonus;
         if ([g[@"anomaly"] boolValue]) rank += 1000;
         if (best && ([best[@"rank"] doubleValue] > rank ||
                      ([best[@"rank"] doubleValue] == rank && tieOrder(best[@"target"]) <= tieOrder(target)))) continue;
@@ -457,7 +471,8 @@ static void increment(NSMutableDictionary *row, NSString *key) {
         NSMutableDictionary *plan = [@{@"target":target, @"path":route, @"step":first[@"entry"] ?: target,
             @"confidence":confidence[source], @"seconds":cost[source], @"rank":@(rank), @"score":@(score),
             @"Q":@(q), @"bonus":@(bonus), @"U":@(u), @"L":@(l), @"C":@(c), @"retest":g[@"anomaly"],
-            @"reachableFamilies":g[@"total"] ?: @0, @"unreachedFamilies":g[@"unreached"] ?: @0} mutableCopy];
+            @"reachableFamilies":g[@"total"] ?: @0, @"unreachedFamilies":g[@"unreached"] ?: @0,
+            @"targetArea":area, @"tabNoveltyBonus":@(tabNoveltyBonus)} mutableCopy];
         if (first) plan[@"expected"] = first[@"target"];
         best = plan;
     }
