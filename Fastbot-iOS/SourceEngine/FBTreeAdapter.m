@@ -363,6 +363,36 @@ static void activityHeaders(NSDictionary *node, NSArray *viewport, NSMutableSet 
         [titles addObject:label];
     for (NSDictionary *child in node[@"children"]) activityHeaders(child,viewport,titles);
 }
+static BOOL headerDismissesTitle(NSDictionary *candidate, NSString *title, NSArray *screen) {
+    NSArray *b=candidate[@"originalBounds"];
+    if (![candidate[@"role"] isEqual:@"button"] || ![candidate[@"recognition"] isEqual:@"native_role"] ||
+        ![candidate[@"clickable"] boolValue] || !numbers(b) || !numbers(screen) ||
+        [b[0] doubleValue]<[screen[0] doubleValue] || [b[0] doubleValue]-[screen[0] doubleValue]>24 ||
+        [b[1] doubleValue]-[screen[1] doubleValue]<20 || [b[1] doubleValue]-[screen[1] doubleValue]>100 ||
+        [b[2] doubleValue]-[b[0] doubleValue]>100 || [b[3] doubleValue]-[b[1] doubleValue]>60) return NO;
+    NSString *label=[str(candidate[@"label"]) lowercaseString];
+    NSString *target=nil;
+    for(NSString *prefix in @[@"关闭",@"返回",@"取消",@"close ",@"back to ",@"cancel "]) {
+        if([label hasPrefix:prefix] && label.length>prefix.length) { target=[label substringFromIndex:prefix.length]; break; }
+    }
+    if (!target.length || !title.length) return NO;
+    target=[target stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    title=[title.lowercaseString stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if ([target isEqual:title]) return YES;
+    // CJK accessibility labels can place the same title words in reverse order.
+    // Require exactly the same characters, never merely a generic close prefix.
+    if (target.length!=title.length || target.length<2) return NO;
+    NSCountedSet *chars=[NSCountedSet set];
+    for(NSUInteger i=0;i<target.length;i++) {
+        unichar c=[target characterAtIndex:i]; if(c<0x4e00||c>0x9fff)return NO;
+        [chars addObject:@(c)];
+    }
+    for(NSUInteger i=0;i<title.length;i++) {
+        NSNumber *c=@([title characterAtIndex:i]); if(![chars countForObject:c]) return NO;
+        [chars removeObject:c];
+    }
+    return chars.count==0;
+}
 static void selectedTabs(NSDictionary *node, NSArray *viewport, NSMutableSet *tabs) {
     if(![node isKindOfClass:NSDictionary.class] || !numbers(viewport))return;
     NSArray *f=node[@"frame"];NSString *label=str(node[@"label"]);
@@ -447,6 +477,12 @@ static void selectedTabs(NSDictionary *node, NSArray *viewport, NSMutableSet *ta
         hash *= 1099511628211ULL;
     }
     NSMutableSet *headers=[NSMutableSet set];activityHeaders(snapshot,[snapshot isKindOfClass:NSDictionary.class]?snapshot[@"frame"]:nil,headers);
+    if(headers.count==1) for(NSUInteger i=0;i<candidates.count;i++) {
+        NSDictionary *candidate=candidates[i];
+        if(headerDismissesTitle(candidate,headers.anyObject,screen)) {
+            NSMutableDictionary *marked=[candidate mutableCopy]; marked[@"navigationHeaderDismiss"]=@YES; candidates[i]=marked;
+        }
+    }
     NSMutableSet *tabs=[NSMutableSet set];selectedTabs(snapshot,[snapshot isKindOfClass:NSDictionary.class]?snapshot[@"frame"]:nil,tabs);
     NSString *activityKey=headers.count==1 ? [NSString stringWithFormat:@"%@/header/%@",str(bundleID),headers.anyObject] :
         tabs.count==1 ? [NSString stringWithFormat:@"%@/tab/%@",str(bundleID),tabs.anyObject] :

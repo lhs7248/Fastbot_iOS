@@ -83,6 +83,16 @@ int main(void) {
         [nativeExit observePage:nativeDeep inputVisible:NO];
         NSArray *alternateMask = [nativeExit regionExclusionsForPage:nativeDeep atTime:77];
         NSCAssert(alternateMask && ![alternateMask containsObject:back] && [alternateMask containsObject:click(arrow)], @"failed native return may attempt edge gesture once");
+        NSMutableDictionary *qualified=[button(@"Close editor",87) mutableCopy];
+        qualified[@"recognition"]=@"native_role";
+        qualified[@"navigationHeaderDismiss"]=@YES;
+        NSDictionary *editor=@{@"pageKey":@"editor",@"activityKey":@"editor",@"candidates":@[qualified,first]};
+        FBExplorationGuard *editorExit=[FBExplorationGuard new];
+        [editorExit observePage:home inputVisible:NO];
+        [editorExit regionExclusionsForPage:home atTime:0];
+        [editorExit observePage:editor inputVisible:NO];
+        NSArray *editorMask=[editorExit regionExclusionsForPage:editor atTime:76];
+        NSCAssert(editorMask && [editorMask containsObject:back] && ![editorMask containsObject:click(qualified)] && [editorMask containsObject:click(first)], @"prefer title-qualified native header over ineffective edge gesture");
         FBExplorationGuard *keyboardExit = [FBExplorationGuard new];
         [keyboardExit observePage:home inputVisible:NO];
         [keyboardExit regionExclusionsForPage:home atTime:0];

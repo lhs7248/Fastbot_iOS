@@ -298,7 +298,7 @@ static NSString *operationKey(NSDictionary *a) {
     return effect;
 }
 - (BOOL)navigationCandidate:(NSDictionary *)c {
-    return [c[@"recognition"] isEqual:@"inferred_header_back"] ||
+    return [c[@"navigationHeaderDismiss"] boolValue] || [c[@"recognition"] isEqual:@"inferred_header_back"] ||
         [@[@"返回",@"Back",@"关闭",@"Close",@"取消",@"Cancel"] containsObject:c[@"label"] ?: @""];
 }
 - (NSArray *)candidatesMatchingOperation:(NSDictionary *)action inCandidates:(NSArray *)candidates {

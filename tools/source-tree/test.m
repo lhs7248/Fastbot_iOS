@@ -92,6 +92,17 @@ int main(void) { @autoreleasepool {
  NSDictionary *hp=[FBTreeAdapter pageFromSnapshot:node(@"other",@[@0,@0,@390,@844],@{@"children":@[header]}) bundleID:@"app"];
  NSDictionary *back=[FBTreeAdapter targetForAction:@{@"act":@"CLICK",@"pos":@[@0,@47,@40,@87]} candidates:hp[@"candidates"]];
  check([back[@"recognition"] isEqual:@"inferred_header_back"],@"unlabeled header back area is recognized from native sibling title");
+ NSDictionary *editor=[FBTreeAdapter pageFromSnapshot:node(@"other",@[@0,@0,@390,@844],@{@"children":@[
+     node(@"button",@[@17,@87,@51,@19],@{@"label":@"关闭页面编辑"}),
+     node(@"staticText",@[@155,@87,@80,@19],@{@"label":@"编辑页面"}),
+     node(@"button",@[@10,@300,@120,@40],@{@"label":@"关闭页面编辑"}),
+     node(@"button",@[@10,@55,@70,@20],@{@"label":@"关闭账户"})]}) bundleID:@"app"];
+ NSUInteger nativeDismiss=0;
+ for(NSDictionary *candidate in editor[@"candidates"]) if([candidate[@"navigationHeaderDismiss"] boolValue]) {
+     ++nativeDismiss;
+     check([candidate[@"recognition"] isEqual:@"native_role"] && [candidate[@"bounds"][1] intValue]==87,@"native header dismissal retains live native resolution");
+ }
+ check(nativeDismiss==1,@"only title-matching native header dismissal is recognized, not body or unrelated action");
  check([back[@"nativePath"] isEqual:@[@0,@0]],@"live ordinal path preserved for unlabeled target");
  NSDictionary *nestedWeb=node(@"webView",@[@0,@87,@390,@723],@{@"type":@58,@"children":@[node(@"webView",@[@0,@87,@390,@723],@{@"type":@58,@"children":@[node(@"staticText",@[@16,@181,@77,@19],@{@"label":@"生效日期："})]})]});
  NSDictionary *wp=[FBTreeAdapter pageFromSnapshot:node(@"other",@[@0,@0,@390,@844],@{@"children":@[nestedWeb]}) bundleID:@"app"];
