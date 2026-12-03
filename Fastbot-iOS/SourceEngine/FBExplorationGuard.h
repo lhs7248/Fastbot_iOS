@@ -14,6 +14,24 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSArray<NSDictionary *> *)selectionExclusionsForCandidates:(NSArray<NSDictionary *> *)candidates;
 // Offer unvisited sibling tabs after a bounded number of actions in one region.
 - (nullable NSArray<NSDictionary *> *)navigationExclusionsForCandidates:(NSArray<NSDictionary *> *)candidates;
+// Update the region budget from the current complete foreground observation.
+- (nullable NSArray *)regionExclusionsForPage:(NSDictionary *)page atTime:(NSTimeInterval)now;
+@property(nonatomic, readonly, nullable) NSString *regionDecision;
+@property(nonatomic, readonly) NSString *regionScene;
+@property(nonatomic, readonly) NSUInteger exitAttempts;
+@property(nonatomic, readonly) NSUInteger cooldownHits;
+@property(nonatomic, readonly, nullable) NSString *navigationOutcome;
+@property(nonatomic, readonly) BOOL protectingArrival;
+// Scope exit decisions to complete foreground Monkey observations.
+@property(nonatomic, readonly) BOOL hasObservedParent;
+- (BOOL)hasForwardActionForCandidates:(NSArray *)candidates;
+- (nullable NSArray *)exhaustedExitExclusionsForCandidates:(NSArray *)candidates;
+- (NSArray *)forwardSelectionExclusionsForCandidates:(NSArray *)candidates;
+// Prefer admitted navigation for a verified revisit. Permanent failures still veto it.
+- (nullable NSArray<NSDictionary *> *)preferredExclusionsForCandidates:(NSArray<NSDictionary *> *)candidates
+                                                                 labels:(NSArray<NSString *> *)labels
+                                                           reviewedBack:(nullable NSDictionary *)reviewedBack;
+- (nullable NSArray<NSDictionary *> *)scrollExclusionsForCandidates:(NSArray<NSDictionary *> *)candidates;
 - (void)recordAction:(NSDictionary *)action executed:(BOOL)executed reason:(NSString *)reason;
 - (NSArray<NSDictionary *> *)exclusionsForCandidates:(NSArray<NSDictionary *> *)candidates;
 - (BOOL)hasAvailableActionForCandidates:(NSArray *)candidates canGoBack:(BOOL)canGoBack;

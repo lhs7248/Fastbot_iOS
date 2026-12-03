@@ -5,3 +5,15 @@ BIN=$(mktemp /tmp/fastbot-guard.XXXXXX)
 trap 'rm -f "$BIN"' EXIT
 clang -fobjc-arc -framework Foundation -I "$ROOT/Fastbot-iOS/SourceEngine" "$ROOT/tools/source-guard/test.m" "$ROOT/Fastbot-iOS/SourceEngine/FBExplorationGuard.m" -o "$BIN"
 "$BIN"
+
+clang -fobjc-arc -framework Foundation -I "$ROOT/Fastbot-iOS/SourceEngine" "$ROOT/tools/source-guard/scroll_test.m" "$ROOT/Fastbot-iOS/SourceEngine/FBExplorationGuard.m" -o "$BIN"
+"$BIN"
+
+clang -fobjc-arc -framework Foundation -I "$ROOT/Fastbot-iOS/SourceEngine" "$ROOT/tools/source-guard/semantic_test.m" "$ROOT/Fastbot-iOS/SourceEngine/FBExplorationGuard.m" -o "$BIN"
+"$BIN"
+
+clang -fobjc-arc -framework Foundation -I "$ROOT/Fastbot-iOS/SourceEngine" "$ROOT/tools/source-guard/noeffect_test.m" "$ROOT/Fastbot-iOS/SourceEngine/FBExplorationGuard.m" -o "$BIN"
+"$BIN"
+
+clang -fobjc-arc -framework Foundation -I "$ROOT/Fastbot-iOS/SourceEngine" "$ROOT/tools/source-guard/backtrack_test.m" "$ROOT/Fastbot-iOS/SourceEngine/FBExplorationGuard.m" -o "$BIN"
+"$BIN"

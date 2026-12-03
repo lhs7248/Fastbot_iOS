@@ -1,0 +1,89 @@
+#import <Foundation/Foundation.h>
+#import "FBExplorationGuard.h"
+
+static NSDictionary *button(NSString *label, int y) {
+    return @{@"label":label, @"clickable":@YES, @"bounds":@[@0,@(y),@60,@(y+10)]};
+}
+static NSDictionary *click(NSDictionary *button) {
+    return @{@"act":@"CLICK", @"pos":button[@"bounds"]};
+}
+static void observe(FBExplorationGuard *guard, NSString *page, NSArray *items) {
+    [guard observePage:@{@"activityKey":page, @"pageKey":page, @"candidates":items} inputVisible:NO];
+}
+int main(void) {
+    @autoreleasepool {
+        FBExplorationGuard *guard = [FBExplorationGuard new];
+        NSDictionary *list = button(@"Collection", 10), *first = button(@"First", 20), *second = button(@"Second", 40);
+        NSDictionary *back = @{@"act":@"BACK"};
+        NSMutableDictionary *one = [button(@"A", 60) mutableCopy], *two = [button(@"B", 80) mutableCopy];
+        [one addEntriesFromDictionary:@{@"navigationSelected":@YES, @"navigationGroup":@"group", @"navigationTabID":@"a"}];
+        [two addEntriesFromDictionary:@{@"navigationGroup":@"group", @"navigationTabID":@"b"}];
+        NSArray *root = @[list, one, two], *rows = @[first, second];
+        observe(guard, @"root", root);
+        [guard recordAction:click(list) executed:YES reason:@""];
+        observe(guard, @"list", rows);
+        for (NSDictionary *row in rows) {
+            NSCAssert([guard hasForwardActionForCandidates:rows], @"fresh sibling available");
+            NSCAssert(![[guard forwardSelectionExclusionsForCandidates:rows] containsObject:click(row)], @"sibling selectable");
+            [guard recordAction:click(row) executed:YES reason:@""];
+            observe(guard, @"detail", @[]);
+            NSCAssert(![guard hasForwardActionForCandidates:@[]], @"empty detail");
+            NSCAssert(![guard confirmExhaustion:YES atTime:0], @"first observation");
+            NSCAssert(![guard confirmExhaustion:YES atTime:1], @"still settling");
+            NSCAssert([guard confirmExhaustion:YES atTime:2], @"confirmed");
+            NSArray *exit = [guard exhaustedExitExclusionsForCandidates:@[]];
+            NSCAssert(exit && ![exit containsObject:back], @"one back");
+            [guard recordAction:back executed:YES reason:@""];
+            observe(guard, @"detail", @[]);
+            NSCAssert(guard.hasObservedParent, @"unchanged snapshot cannot confirm return");
+            observe(guard, @"list", rows);
+            NSCAssert([[guard exclusionsForCandidates:rows] containsObject:click(row)], @"returned entry deferred");
+            [guard confirmExhaustion:NO atTime:3];
+        }
+        NSCAssert(![guard hasForwardActionForCandidates:rows], @"list exhausted");
+        NSArray *exit = [guard exhaustedExitExclusionsForCandidates:rows];
+        NSCAssert(exit && ![exit containsObject:back], @"ascend again");
+        [guard recordAction:back executed:YES reason:@""];
+        observe(guard, @"root", root);
+        NSCAssert(![guard hasForwardActionForCandidates:root], @"root exhausted");
+        NSArray *tabs = [guard exhaustedExitExclusionsForCandidates:root];
+        NSCAssert([tabs containsObject:back] && [tabs containsObject:click(list)] &&
+                  ![tabs containsObject:click(two)], @"rotate at root");
+        FBExplorationGuard *region = [FBExplorationGuard new];
+        NSDictionary *home = @{@"pageKey":@"home", @"activityKey":@"home", @"candidates":root};
+        [region observePage:home inputVisible:NO];
+        [region regionExclusionsForPage:home atTime:0];
+        [region recordAction:click(two) executed:YES reason:@""];
+        [region observePage:home inputVisible:NO];
+        [region regionExclusionsForPage:home atTime:1];
+        NSCAssert([region.navigationOutcome isEqual:@"unconfirmed"], @"tap alone is not arrival");
+        [region recordAction:click(two) executed:YES reason:@""];
+        one[@"navigationSelected"] = @NO;
+        two[@"navigationSelected"] = @YES;
+        [region observePage:home inputVisible:NO];
+        [region regionExclusionsForPage:home atTime:2];
+        NSCAssert([region.navigationOutcome isEqual:@"arrived"] &&
+            [[region forwardSelectionExclusionsForCandidates:root] containsObject:click(one)], @"stay after rotation");
+        FBExplorationGuard *fork = [FBExplorationGuard new];
+        NSMutableDictionary *same = [first mutableCopy];
+        same[@"bounds"] = second[@"bounds"];
+        same[@"nativePath"] = @[@2];
+        NSDictionary *branch = @{@"pageKey":@"fork", @"activityKey":@"fork", @"candidates":@[first,same]};
+        [fork observePage:branch inputVisible:NO];
+        [fork regionExclusionsForPage:branch atTime:0];
+        [fork recordAction:click(first) executed:YES reason:@""];
+        observe(fork, @"middle", @[list]);
+        [fork recordAction:click(list) executed:YES reason:@""];
+        NSDictionary *leaf = @{@"pageKey":@"leaf", @"activityKey":@"leaf", @"candidates":@[]};
+        [fork observePage:leaf inputVisible:NO];
+        NSCAssert([fork regionExclusionsForPage:leaf atTime:76], @"leave non-tab branch");
+        [fork recordAction:back executed:YES reason:@""];
+        [fork observePage:branch inputVisible:NO];
+        [fork regionExclusionsForPage:branch atTime:77];
+        NSArray *blocked = [fork exclusionsForCandidates:branch[@"candidates"]];
+        NSCAssert(!fork.hasObservedParent && [blocked containsObject:click(first)] &&
+                  ![blocked containsObject:click(same)], @"cross-level cooldown distinguishes siblings");
+        NSLog(@"layered backtracking tests passed");
+    }
+    return 0;
+}

@@ -90,11 +90,29 @@ static NSString *operationKey(NSDictionary *a) {
 @property(nonatomic, strong) NSMutableSet<NSString *> *seenFingerprints;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *transientRejections;
 @property(nonatomic) NSUInteger discoveriesSincePass;
-@property(nonatomic, strong) NSDictionary *pending;
+@property(nonatomic, strong) NSDictionary *pending, *scrollContinuation;
+@property(nonatomic, copy) NSString *activity;
+@property(nonatomic, copy) NSString *regionTab, *regionDecision, *regionScene, *rootEntry, *coolingEntry;
+@property(nonatomic) NSTimeInterval regionStart, lastNovelty, cooldownUntil, observationTime;
+@property(nonatomic, readwrite) NSUInteger exitAttempts, cooldownHits;
+@property(nonatomic, copy) NSString *navigationOutcome, *pendingTab, *forkPage;
+@property(nonatomic) BOOL protectingArrival;
+@property(nonatomic, strong) NSMutableDictionary *branchCooldowns;
+@property(nonatomic) NSTimeInterval exitStarted;
+@property(nonatomic, strong) NSMutableSet *exitSources;
+@property(nonatomic) BOOL leavingRegion, rootVisible, actionExecuted;
+@property(nonatomic, strong) NSMutableSet *regionScenes;
+@property(nonatomic, strong) NSMutableArray *sceneHistory;
+@property(nonatomic, strong) NSMutableArray<NSDictionary *> *parentRoutes;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray *> *deferredEntries;
+@property(nonatomic, copy) NSString *currentPageKey;
+@property(nonatomic) BOOL selectingExhaustedExit;
+@property(nonatomic, strong) NSDictionary *awaitingParent;
+@property(nonatomic) NSArray *currentCandidates;
+@property(nonatomic) NSMutableDictionary *semanticAttempts, *semanticNoEffects;
 @property(nonatomic, copy) NSString *exhaustionFingerprint;
 @property(nonatomic) NSTimeInterval exhaustionStarted;
 @property(nonatomic) NSUInteger exhaustionChecks;
-@property(nonatomic, copy) NSArray<NSDictionary *> *currentCandidates;
 @property(nonatomic, copy) NSString *selectedNavigationTab;
 @property(nonatomic) NSUInteger navigationActions;
 @property(nonatomic, strong) NSMutableSet<NSString *> *visitedNavigationTabs;
@@ -104,6 +122,9 @@ static NSString *operationKey(NSDictionary *a) {
 - (instancetype)init {
     if ((self = [super init])) {
         _fingerprint = @"";
+        _branchCooldowns = [NSMutableDictionary dictionary];
+        _parentRoutes = [NSMutableArray array];
+        _deferredEntries = [NSMutableDictionary dictionary];
         _visitedNavigationTabs = [NSMutableSet set];
         _navigationAttempts = [NSMutableDictionary dictionary];
         _blocked = [NSMutableDictionary dictionary];
@@ -111,6 +132,8 @@ static NSString *operationKey(NSDictionary *a) {
         _transitions = [NSMutableDictionary dictionary];
         _permanentBlocks = [NSMutableSet set];
         _effectiveRoutes = [NSMutableSet set];
+        _semanticAttempts=[NSMutableDictionary dictionary];
+        _semanticNoEffects=[NSMutableDictionary dictionary];
         _seenFingerprints = [NSMutableSet set];
         _transientRejections = [NSMutableDictionary dictionary];
     }
@@ -146,6 +169,11 @@ static NSString *operationKey(NSDictionary *a) {
     NSDictionary *a = pending[@"action"];
     NSString *before = pending[@"before"], *pair = [self keyFor:a fingerprint:before];
     BOOL changed = ![before isEqual:self.fingerprint];
+    NSString *semantic=pending[@"semantic"];
+    if(semantic.length){
+        if(changed)[self.semanticNoEffects removeObjectForKey:semantic];
+        else self.semanticNoEffects[semantic]=@([self.semanticNoEffects[semantic] unsignedIntegerValue]+1);
+    }
     BOOL block = NO;
     if (changed) {
         [self.noEffects removeObjectForKey:pair];
@@ -183,38 +211,161 @@ static NSString *operationKey(NSDictionary *a) {
             @"identifier":s(c[@"identifier"]), @"label":click?s(c[@"label"]):@"",
             @"frame":@[b[0],b[1],@([b[2] doubleValue]-[b[0] doubleValue]),@([b[3] doubleValue]-[b[1] doubleValue])]}];
     }
-    NSDictionary *effect = [self observeSnapshot:@{@"kind":@"model_context",@"identifier":s(page[@"pageKey"]),
+    NSDictionary *last=self.pending[@"action"];
+    NSString *activity=s(page[@"activityKey"]);
+    BOOL sameActivity=activity.length && [activity isEqual:self.activity];
+    NSString *context=s(page[@"pageKey"]);
+    if (page[@"scrollRecords"]) {
+        NSMutableArray *viewports=[NSMutableArray array];
+        [page[@"scrollRecords"] enumerateKeysAndObjectsUsingBlock:^(NSArray *path, NSSet *records, BOOL *stop) {
+            NSString *ids=[[records.allObjects sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","];
+            [viewports addObject:[NSString stringWithFormat:@"%@:%@",path,ids]];
+        }];
+        context=[NSString stringWithFormat:@"%@/%@",activity,[viewports sortedArrayUsingSelector:@selector(compare:)]];
+    }
+    NSDictionary *effect=[self observeSnapshot:@{@"kind":@"model_context",@"identifier":context,
         @"inputVisible":@(inputVisible),@"children":nodes}];
-    self.currentCandidates = page[@"candidates"] ?: @[];
+    self.scrollContinuation=(sameActivity && [last[@"act"] hasPrefix:@"SCROLL_"] &&
+        [effect[@"effect"] isEqual:@"changed"]) ? last : nil;
+    NSString *previousPageKey = self.currentPageKey;
+    self.currentPageKey = s(page[@"pageKey"]);
+    NSString *previousActivity = self.activity;
+    NSArray *previousCandidates = self.currentCandidates;
+    self.activity=activity;
+    self.currentCandidates=page[@"candidates"] ?: @[];
     NSString *selectedTab = nil;
     for (NSDictionary *candidate in self.currentCandidates) {
         if (![candidate[@"navigationSelected"] boolValue]) continue;
         if (selectedTab) { selectedTab = nil; break; }
         selectedTab = candidate[@"navigationTabID"];
     }
+    BOOL switchedTab = selectedTab && self.selectedNavigationTab && ![selectedTab isEqual:self.selectedNavigationTab];
+    NSDictionary *entry = nil;
+    if ([last[@"act"] isEqual:@"CLICK"]) {
+        for (NSDictionary *candidate in previousCandidates) {
+            if ([candidate[@"clickable"] boolValue] && [candidate[@"bounds"] isEqual:last[@"pos"]]) {
+                entry = candidate;
+                break;
+            }
+        }
+    }
+    BOOL visibleBack = NO;
+    for (NSDictionary *candidate in self.currentCandidates)
+        if ([self navigationCandidate:candidate]) { visibleBack = YES; break; }
+    // A dismissal can skip a transient sheet and return directly to an ancestor.
+    if (self.awaitingParent || self.leavingRegion) {
+        for (NSInteger i = (NSInteger)self.parentRoutes.count - 1; i >= 0; --i) {
+            NSDictionary *route = self.parentRoutes[i];
+            if (![route[@"pageKey"] isEqual:self.currentPageKey] || ![route[@"activity"] isEqual:activity]) continue;
+            [self.parentRoutes removeObjectsInRange:NSMakeRange(i + 1, self.parentRoutes.count - i - 1)];
+            self.awaitingParent = route;
+            break;
+        }
+    }
+    NSDictionary *parent = self.parentRoutes.lastObject;
+    if (switchedTab) {
+        self.awaitingParent = nil;
+        [self.parentRoutes removeAllObjects];
+        [self.deferredEntries removeAllObjects];
+    } else if (parent && [activity isEqual:parent[@"activity"]] &&
+               ([self.currentPageKey isEqual:parent[@"pageKey"]] || [self.fingerprint isEqual:parent[@"fingerprint"]] || ![activity isEqual:previousActivity])) {
+        [self.deferredEntries removeObjectForKey:previousPageKey];
+        if (parent == self.awaitingParent) {
+            NSMutableArray *entries = self.deferredEntries[self.currentPageKey];
+            if (!entries) self.deferredEntries[self.currentPageKey] = entries = [NSMutableArray array];
+            if (![entries containsObject:parent[@"entry"]]) [entries addObject:parent[@"entry"]];
+        }
+        self.awaitingParent = nil;
+        [self.parentRoutes removeLastObject];
+    } else if (entry && !entry[@"navigationTabID"] && ![self navigationCandidate:entry] &&
+               previousActivity.length && !inputVisible && (![previousActivity isEqual:activity] ||
+               (![previousPageKey isEqual:self.currentPageKey] && (visibleBack || !self.currentCandidates.count)))) {
+        [self.parentRoutes addObject:@{@"activity":previousActivity, @"pageKey":previousPageKey, @"fingerprint":effect[@"beforeFingerprint"],
+                                       @"entry":entry}];
+    }
+    self.selectingExhaustedExit = NO;
     if (selectedTab && ![selectedTab isEqual:self.selectedNavigationTab]) {
         self.selectedNavigationTab = selectedTab;
         self.navigationActions = 0;
         [self.visitedNavigationTabs addObject:selectedTab];
+        [self.navigationAttempts removeObjectForKey:selectedTab];
     }
     return effect;
+}
+- (BOOL)navigationCandidate:(NSDictionary *)c {
+    return [c[@"recognition"] isEqual:@"inferred_header_back"] ||
+        [@[@"返回",@"Back",@"关闭",@"Close",@"取消",@"Cancel"] containsObject:c[@"label"] ?: @""];
+}
+- (NSString *)semanticKey:(NSDictionary *)a candidates:(NSArray *)candidates {
+    if(![a[@"act"] isEqual:@"CLICK"] || !self.activity.length)return nil;
+    NSMutableSet *labels=[NSMutableSet set];
+    for(NSDictionary *c in candidates) {
+        NSDictionary *op=operation(@{@"act":@"CLICK",@"pos":c[@"bounds"] ?: @[]});
+        if([c[@"clickable"] boolValue] && [op isEqual:a] && ![self navigationCandidate:c] && s(c[@"label"]).length)
+            [labels addObject:s(c[@"label"])];
+    }
+    if(labels.count!=1)return nil;
+    return [NSString stringWithFormat:@"%lu:%@|%@",(unsigned long)self.activity.length,self.activity,labels.anyObject];
+}
+- (NSString *)semanticOperation:(NSDictionary *)a candidates:(NSArray *)candidates {
+    NSString *click=[self semanticKey:a candidates:candidates];if(click)return [@"click:" stringByAppendingString:click];
+    if(!self.activity.length || ![a[@"act"] hasPrefix:@"SCROLL_"])return nil;
+    NSMutableSet *identities=[NSMutableSet set];
+    for(NSDictionary *c in candidates){
+        if(![c[@"scrollable"] boolValue] || ![c[@"nativePath"] isKindOfClass:NSArray.class] || ![c[@"nativePath"] count])continue;
+        if([operation(@{@"act":a[@"act"],@"pos":c[@"bounds"] ?: @[]}) isEqual:a])
+            [identities addObject:[NSString stringWithFormat:@"%@|%@|%@|%@",self.activity,a[@"act"],c[@"type"] ?: @0,c[@"nativePath"]]];
+    }
+    return identities.count==1?identities.anyObject:nil;
 }
 - (NSArray *)selectionExclusionsForCandidates:(NSArray *)candidates {
     NSMutableArray *out=[[self exclusionsForCandidates:candidates] mutableCopy];
     NSArray *ops=[self availableOperations:candidates];
-    BOOL untried=NO;
+    BOOL untried=NO, untriedClick=NO;
     for (NSDictionary *a in ops) {
         NSString *pair=[self keyFor:a fingerprint:self.fingerprint];
-        if (!self.blocked[self.fingerprint][operationKey(a)] &&
-            ![self.effectiveRoutes containsObject:pair] && !self.noEffects[pair] && !self.transientRejections[pair]) untried=YES;
+        if (![out containsObject:a] &&
+            ![self.effectiveRoutes containsObject:pair] && !self.noEffects[pair] && !self.transientRejections[pair] &&
+            ![self.semanticAttempts[[self semanticKey:a candidates:candidates] ?: @""] unsignedIntegerValue]) {
+            BOOL navigation=NO;
+            for(NSDictionary *c in candidates)if([self navigationCandidate:c] && [operation(@{@"act":@"CLICK",@"pos":c[@"bounds"] ?: @[]}) isEqual:a])navigation=YES;
+            if (!navigation) {
+                untried=YES;
+                if ([a[@"act"] isEqual:@"CLICK"]) untriedClick=YES;
+            }
+        }
     }
     if (untried) for (NSDictionary *a in ops)
         if ([self.effectiveRoutes containsObject:[self keyFor:a fingerprint:self.fingerprint]] && ![out containsObject:a]) [out addObject:a];
+    if(untried){
+        for(NSDictionary *a in ops) {
+            BOOL defer=[self.semanticAttempts[[self semanticKey:a candidates:candidates] ?: @""] unsignedIntegerValue]>0;
+            // New scroll operations can appear after a layout change. Only a
+            // fresh non-navigation click may defer the reviewed exit.
+            if (untriedClick && [a[@"act"] isEqual:@"CLICK"]) {
+                for (NSDictionary *c in candidates)
+                    if ([self navigationCandidate:c] &&
+                        [operation(@{@"act":@"CLICK",@"pos":c[@"bounds"] ?: @[]}) isEqual:a]) defer=YES;
+            }
+            if(defer && ![out containsObject:a])[out addObject:a];
+        }
+        if (untriedClick) [out addObject:@{@"act":@"BACK"}];
+    }
+    // Preserve a productive native scroll direction for the next model choice.
+    // Clicks and back remain available; no-effect or rejection removes this hint.
+    if (self.scrollContinuation && ![out containsObject:self.scrollContinuation] && [ops containsObject:self.scrollContinuation]) {
+        for (NSDictionary *a in ops)
+            if ([a[@"act"] hasPrefix:@"SCROLL_"] && [a[@"pos"] isEqual:self.scrollContinuation[@"pos"]] &&
+                ![a[@"act"] isEqual:self.scrollContinuation[@"act"]] && ![out containsObject:a]) [out addObject:a];
+    }
     return out;
 }
 - (NSArray<NSDictionary *> *)navigationExclusionsForCandidates:(NSArray<NSDictionary *> *)candidates {
+    return [self tabExclusions:candidates exhausted:NO];
+}
+- (NSArray *)tabExclusions:(NSArray *)candidates exhausted:(BOOL)exhausted {
     const NSUInteger regionActionBudget = 12;
-    if (!self.selectedNavigationTab || self.navigationActions < regionActionBudget) return nil;
+    if (!self.selectedNavigationTab || (!exhausted && self.navigationActions < regionActionBudget)) return nil;
 
     NSDictionary *selected = nil;
     for (NSDictionary *candidate in candidates) {
@@ -227,13 +378,18 @@ static NSString *operationKey(NSDictionary *a) {
     NSString *group = selected[@"navigationGroup"];
     NSArray *blocks = [self exclusionsForCandidates:candidates];
     NSMutableSet *preferred = [NSMutableSet set];
+    NSMutableSet *revisits = [NSMutableSet set];
     for (NSDictionary *candidate in candidates) {
         NSString *tab = candidate[@"navigationTabID"];
-        if (!tab || ![candidate[@"navigationGroup"] isEqual:group] || [self.visitedNavigationTabs containsObject:tab] ||
+        if (!tab || ![candidate[@"navigationGroup"] isEqual:group] || [tab isEqual:selectedID] ||
             [self.navigationAttempts[tab] unsignedIntegerValue] >= 2) continue;
         NSDictionary *click = operation(@{@"act":@"CLICK", @"pos":candidate[@"bounds"]});
-        if (click && ![blocks containsObject:click]) [preferred addObject:click];
+        if (click && ![blocks containsObject:click]) {
+            if (![self.visitedNavigationTabs containsObject:tab]) [preferred addObject:click];
+            else if (exhausted) [revisits addObject:click];
+        }
     }
+    if (!preferred.count) [preferred unionSet:revisits];
     if (!preferred.count) return nil;
 
     NSMutableOrderedSet *excluded = [NSMutableOrderedSet orderedSetWithArray:blocks];
@@ -244,6 +400,246 @@ static NSString *operationKey(NSDictionary *a) {
     return excluded.array;
 }
 
+- (NSArray<NSDictionary *> *)preferredExclusionsForCandidates:(NSArray<NSDictionary *> *)candidates
+                                                        labels:(NSArray<NSString *> *)labels
+                                                  reviewedBack:(NSDictionary *)reviewedBack {
+    NSMutableSet *preferred = [NSMutableSet set];
+    NSDictionary *back = @{@"act":@"BACK"};
+    NSDictionary *arrow = reviewedBack ? operation(@{@"act":@"CLICK",@"pos":reviewedBack[@"bounds"] ?: @[]}) : nil;
+    if (arrow && ![self.permanentBlocks containsObject:[self keyFor:back fingerprint:self.fingerprint]] &&
+        ![self.permanentBlocks containsObject:[self keyFor:arrow fingerprint:self.fingerprint]]) {
+        [preferred addObject:back];
+        [preferred addObject:arrow];
+    }
+    for (NSDictionary *candidate in candidates) {
+        if (![candidate[@"clickable"] boolValue] || ![labels containsObject:s(candidate[@"label"])]) continue;
+        NSDictionary *click = operation(@{@"act":@"CLICK",@"pos":candidate[@"bounds"] ?: @[]});
+        if (!click || [self.permanentBlocks containsObject:[self keyFor:click fingerprint:self.fingerprint]]) continue;
+        NSString *semantic = [self semanticOperation:click candidates:candidates];
+        if ([self.semanticNoEffects[semantic ?: @""] unsignedIntegerValue] < 2) [preferred addObject:click];
+    }
+    if (!preferred.count) return nil;
+
+    NSMutableOrderedSet *excluded = [NSMutableOrderedSet orderedSetWithArray:[self exclusionsForCandidates:candidates]];
+    for (NSDictionary *action in [self availableOperations:candidates]) [excluded addObject:action];
+    [excluded addObject:back];
+    for (NSDictionary *action in preferred) [excluded removeObject:action];
+    return excluded.array;
+}
+
+- (NSArray<NSDictionary *> *)scrollExclusionsForCandidates:(NSArray<NSDictionary *> *)candidates {
+    NSMutableOrderedSet *excluded = [NSMutableOrderedSet orderedSetWithArray:[self exclusionsForCandidates:candidates]];
+    BOOL available = NO;
+    for (NSDictionary *action in [self availableOperations:candidates]) {
+        if ([action[@"act"] hasPrefix:@"SCROLL_"]) available |= ![excluded containsObject:action];
+        else [excluded addObject:action];
+    }
+    [excluded addObject:@{@"act":@"BACK"}];
+    return available ? excluded.array : nil;
+}
+
+// Ignore changing record titles, numeric IDs and per-item coordinates. Use coarse
+// structural buckets when the adapter has no stable header or selected tab.
+static NSString *sceneKey(NSDictionary *page) {
+    NSString *activity = s(page[@"activityKey"]);
+    if ([activity hasPrefix:@"ios-source-"]) activity = @"layout";
+    else activity = [activity stringByReplacingOccurrencesOfString:@"[0-9]+" withString:@"#"
+        options:NSRegularExpressionSearch range:NSMakeRange(0, activity.length)];
+    NSUInteger count = [page[@"candidates"] count], nodes = [page[@"nodeCount"] unsignedIntegerValue];
+    return digest([NSString stringWithFormat:@"%@/%lu/%lu", activity,
+        (unsigned long)(count < 6 ? count : count < 12 ? 6 : count < 25 ? 12 : 25),
+        (unsigned long)MIN(nodes / 20, 10)]);
+}
+- (BOOL)repeatingScenes {
+    NSUInteger n = self.sceneHistory.count;
+    // Repeated data instances may collapse to a single semantic scene.
+    if (n >= 6 && [NSSet setWithArray:[self.sceneHistory subarrayWithRange:NSMakeRange(n - 6, 6)]].count == 1)
+        return YES;
+    for (NSUInteger period = 2; period <= 4 && n >= 3 * period; ++period) {
+        BOOL repeats = YES;
+        for (NSUInteger i = n - 2 * period; i < n; ++i) {
+            if (![self.sceneHistory[i] isEqual:self.sceneHistory[i - period]]) { repeats = NO; break; }
+        }
+        if (repeats) return YES;
+    }
+    return NO;
+}
+- (void)resetRegionAt:(NSTimeInterval)now {
+    self.regionStart = self.lastNovelty = now;
+    self.regionScenes = [NSMutableSet set];
+    self.sceneHistory = [NSMutableArray array];
+    self.leavingRegion = NO;
+    self.exitAttempts = 0;
+    self.rootEntry = nil;
+}
+- (NSArray *)regionExclusionsForPage:(NSDictionary *)page atTime:(NSTimeInterval)now {
+    self.observationTime = now;
+    self.cooldownHits = 0;
+    self.navigationOutcome = nil;
+    self.protectingArrival = NO;
+    self.regionDecision = nil;
+    self.rootVisible = NO;
+    NSArray *candidates = page[@"candidates"];
+    for (NSDictionary *candidate in candidates) {
+        if ([candidate[@"navigationSelected"] boolValue] &&
+            [candidate[@"navigationTabID"] isEqual:self.selectedNavigationTab]) self.rootVisible = YES;
+    }
+    if (self.pendingTab) {
+        self.navigationOutcome = self.rootVisible && [self.pendingTab isEqual:self.selectedNavigationTab] ?
+            @"arrived" : @"unconfirmed";
+        self.pendingTab = nil;
+    }
+    if (!self.selectedNavigationTab && !self.forkPage && !self.parentRoutes.count) {
+        NSUInteger branches = 0;
+        for (NSDictionary *c in candidates)
+            if ([c[@"clickable"] boolValue] && ![self navigationCandidate:c]) ++branches;
+        if (branches >= 2) self.forkPage = self.currentPageKey;
+    }
+    BOOL fork = !self.selectedNavigationTab && [self.currentPageKey isEqual:self.forkPage];
+    if (!self.regionScenes || (self.rootVisible && ![self.regionTab isEqual:self.selectedNavigationTab])) {
+        [self resetRegionAt:now];
+        self.regionTab = self.selectedNavigationTab;
+    }
+    self.regionScene = [s(page[@"structureToken"]) length] ? page[@"structureToken"] : sceneKey(page);
+    if (fork) self.rootVisible = YES;
+    for (NSString *key in self.branchCooldowns.allKeys)
+        if ([self.branchCooldowns[key] doubleValue] <= now) [self.branchCooldowns removeObjectForKey:key];
+    if (self.rootVisible) {
+        for (NSDictionary *c in candidates)
+            if (self.branchCooldowns[[self branchKey:c]]) ++self.cooldownHits;
+        self.protectingArrival = !fork && self.visitedNavigationTabs.count > 1 &&
+            self.navigationActions < 12 && now - self.regionStart < 15;
+    }
+    if (![self.regionScenes containsObject:self.regionScene]) {
+        [self.regionScenes addObject:self.regionScene];
+        self.lastNovelty = now;
+    }
+    if (self.actionExecuted || !self.sceneHistory.count) {
+        [self.sceneHistory addObject:self.regionScene];
+        if (self.sceneHistory.count > 12) [self.sceneHistory removeObjectAtIndex:0];
+    }
+    self.actionExecuted = NO;
+    NSTimeInterval age = now - self.regionStart, stale = now - self.lastNovelty;
+    BOOL cycle = stale >= 15 && [self repeatingScenes];
+    if (!self.leavingRegion && (cycle || age >= 75 || (age >= 45 && stale >= 15))) {
+        self.leavingRegion = YES;
+        self.exitStarted = now;
+        self.exitSources = [NSMutableSet set];
+        self.regionDecision = cycle ? @"cycle" : @"region_budget";
+        self.coolingEntry = self.rootEntry;
+        self.cooldownUntil = now + 90;
+        if (self.rootEntry.length) self.branchCooldowns[self.rootEntry] = @(self.cooldownUntil);
+    }
+    if (!self.leavingRegion) return nil;
+    if (self.rootVisible) {
+        [self.parentRoutes removeAllObjects];
+        self.awaitingParent = nil;
+    }
+    if (fork) {
+        [self resetRegionAt:now];
+        self.regionDecision = @"fork_arrived";
+        return nil;
+    }
+    // A gesture can move a carousel without navigating up. Stop revisiting the
+    // same source, even if an animation changes the accessibility fingerprint.
+    BOOL repeatedSource = !self.rootVisible && [self.exitSources containsObject:self.currentPageKey];
+    // After an ineffective gesture allow one visible navigation button instead.
+    if (repeatedSource && ![self.exitSources containsObject:[@"alternate:" stringByAppendingString:self.currentPageKey]] &&
+        now - self.exitStarted < 20 && self.exitAttempts < 10) {
+        NSMutableArray *mask = [[self exhaustedExitExclusionsForCandidates:candidates] mutableCopy];
+        [mask addObject:@{@"act":@"BACK"}];
+        for (NSDictionary *candidate in candidates) {
+            if (![self navigationCandidate:candidate] || ![candidate[@"clickable"] boolValue]) continue;
+            NSDictionary *click = operation(@{@"act":@"CLICK", @"pos":candidate[@"bounds"]});
+            if (mask && click && ![mask containsObject:click]) {
+                ++self.exitAttempts;
+                [self.exitSources addObject:[@"alternate:" stringByAppendingString:self.currentPageKey]];
+                self.regionDecision = @"alternate_exit";
+                return mask;
+            }
+        }
+    }
+    if (repeatedSource || self.exitAttempts >= 10 || (!self.rootVisible && now - self.exitStarted >= 20)) {
+        [self resetRegionAt:now];
+        self.regionDecision = repeatedSource ? @"exit_loop" : @"exit_limit";
+        return nil;
+    }
+    NSArray *allowedExit = self.rootVisible ? [self tabExclusions:candidates exhausted:YES] :
+        [self exhaustedExitExclusionsForCandidates:candidates];
+    if (!allowedExit) {
+        [self resetRegionAt:now];
+        self.regionDecision = @"exit_unavailable";
+        return nil;
+    }
+    if (!self.rootVisible) [self.exitSources addObject:self.currentPageKey];
+    ++self.exitAttempts;
+    if (!self.regionDecision) self.regionDecision = self.rootVisible ? @"rotate" : @"ascend";
+    return allowedExit;
+}
+- (NSString *)branchKey:(NSDictionary *)candidate {
+    NSString *identifier = s(candidate[@"identifier"]);
+    NSString *anchor = self.regionTab ?: self.forkPage ?: @"";
+    NSString *identity = identifier.length ? identifier : s(candidate[@"label"]);
+    return digest([NSString stringWithFormat:@"%@|%@|%@|%@", anchor, identity,
+                   candidate[@"type"] ?: @0, candidate[@"nativePath"] ?: candidate[@"path"] ?: @""]);
+
+}
+- (BOOL)isDeferredCandidate:(NSDictionary *)candidate {
+    for (NSDictionary *entry in self.deferredEntries[self.currentPageKey ?: @""]) {
+        if (![s(entry[@"identifier"]) isEqual:s(candidate[@"identifier"])] ||
+            ![s(entry[@"label"]) isEqual:s(candidate[@"label"])]) continue;
+        if ([entry[@"bounds"] isEqual:candidate[@"bounds"]] ||
+            (s(entry[@"identifier"]).length && [entry[@"nativePath"] isEqual:candidate[@"nativePath"]])) return YES;
+    }
+    return NO;
+}
+- (BOOL)hasForwardActionForCandidates:(NSArray *)candidates {
+    NSArray *blocked = [self exclusionsForCandidates:candidates];
+    for (NSDictionary *candidate in candidates) {
+        if (candidate[@"navigationTabID"] || [self navigationCandidate:candidate]) continue;
+        for (NSDictionary *action in [self availableOperations:@[candidate]])
+            if (![blocked containsObject:action]) return YES;
+    }
+    return NO;
+}
+- (BOOL)hasObservedParent {
+    return self.parentRoutes.count > 0;
+}
+- (NSArray *)forwardSelectionExclusionsForCandidates:(NSArray *)candidates {
+    NSMutableArray *excluded = [[self selectionExclusionsForCandidates:candidates] mutableCopy];
+    BOOL otherActions = NO;
+    for (NSDictionary *c in candidates) {
+        if (c[@"navigationTabID"] || [self navigationCandidate:c]) continue;
+        for (NSDictionary *op in [self availableOperations:@[c]])
+            if (![excluded containsObject:op]) otherActions = YES;
+    }
+    [excluded addObject:@{@"act":@"BACK"}];
+    for (NSDictionary *candidate in candidates)
+        if ([self navigationCandidate:candidate] || ((self.parentRoutes.count || (otherActions && self.protectingArrival)) && candidate[@"navigationTabID"]))
+            [excluded addObjectsFromArray:[self availableOperations:@[candidate]]];
+    return excluded;
+}
+- (NSArray *)exhaustedExitExclusionsForCandidates:(NSArray *)candidates {
+    if (!self.parentRoutes.count) {
+        NSArray *tabs = [self tabExclusions:candidates exhausted:YES];
+        if (tabs) return tabs;
+        for (NSDictionary *candidate in candidates)
+            if ([candidate[@"navigationSelected"] boolValue]) return nil;
+    }
+    NSDictionary *back = @{@"act":@"BACK"};
+    NSArray *blocks = [self exclusionsForCandidates:candidates];
+    NSMutableArray *excluded = [blocks mutableCopy];
+    BOOL hasExit = ![blocks containsObject:back];
+    for (NSDictionary *candidate in candidates) {
+        for (NSDictionary *action in [self availableOperations:@[candidate]]) {
+            if ([self navigationCandidate:candidate] && [action[@"act"] isEqual:@"CLICK"])
+                hasExit |= ![blocks containsObject:action];
+            else [excluded addObject:action];
+        }
+    }
+    self.selectingExhaustedExit = hasExit;
+    return hasExit ? excluded : nil;
+}
 - (NSString *)exhaustionContextForCandidates:(NSArray *)candidates canGoBack:(BOOL)canGoBack {
     NSMutableSet *keys=[NSMutableSet set];
     for (NSDictionary *action in [self availableOperations:candidates]) [keys addObject:operationKey(action)];
@@ -272,28 +668,37 @@ static NSString *operationKey(NSDictionary *a) {
 }
 - (void)recordAction:(NSDictionary *)action executed:(BOOL)executed reason:(NSString *)reason {
     self.pending = nil;
+    self.actionExecuted = executed;
+    self.scrollContinuation=nil;
     self.stalledRejectionCount = executed ? 0 : self.stalledRejectionCount + 1;
     NSDictionary *a = operation(action);
     if (!a)
         return;
+    self.awaitingParent = self.selectingExhaustedExit && executed ? self.parentRoutes.lastObject : nil;
     if (self.selectedNavigationTab) ++self.navigationActions;
     if ([a[@"act"] isEqual:@"CLICK"]) {
         for (NSDictionary *candidate in self.currentCandidates) {
             NSString *tab = candidate[@"navigationTabID"];
-            if (tab && ![self.visitedNavigationTabs containsObject:tab] &&
+            if (executed && self.rootVisible && !tab && [candidate[@"clickable"] boolValue] &&
+                [operation(@{@"act":@"CLICK", @"pos":candidate[@"bounds"]}) isEqual:a])
+                self.rootEntry = [self branchKey:candidate];
+            if (tab && ![tab isEqual:self.selectedNavigationTab] &&
                 [operation(@{@"act":@"CLICK", @"pos":candidate[@"bounds"]}) isEqual:a]) {
+                if (self.regionScenes && executed) self.pendingTab = tab;
                 self.navigationAttempts[tab] = @([self.navigationAttempts[tab] unsignedIntegerValue] + 1);
             }
         }
     }
+    NSString *semantic=[self semanticKey:a candidates:self.currentCandidates];
+    if(semantic)self.semanticAttempts[semantic]=@([self.semanticAttempts[semantic] unsignedIntegerValue]+1);
     NSString *pair = [self keyFor:a fingerprint:self.fingerprint];
     if (executed) {
         [self.transientRejections removeObjectForKey:pair];
-        self.pending = @{@"action" : a, @"before" : self.fingerprint};
+        self.pending = @{@"action" : a, @"before" : self.fingerprint, @"semantic":[self semanticOperation:a candidates:self.currentCandidates] ?: @""};
     } else {
         // A rejected unblocked operation spends a finite attempt or removes a
         // candidate. Only repeated blocked/unsupported selections are a stall.
-        if (self.blocked[self.fingerprint][operationKey(a)]) return;
+        if ([self.permanentBlocks containsObject:pair]) return;
         self.stalledRejectionCount = 0;
         if ([@[@"target_stale_or_not_hittable",@"no_hittable_target",@"query_timeout",@"group_timeout",@"snapshot_failed",@"lookup_incomplete",@"no_live_match"] containsObject:reason]) {
             NSUInteger failures = [self.transientRejections[pair] unsignedIntegerValue] + 1;
@@ -336,6 +741,15 @@ static NSString *operationKey(NSDictionary *a) {
     NSMutableArray *out = [NSMutableArray array];
     for (NSString *key in [[page allKeys] sortedArrayUsingSelector:@selector(compare:)])
         [out addObject:page[key]];
+    for(NSDictionary *a in [self availableOperations:candidates])
+        if([self.semanticNoEffects[[self semanticOperation:a candidates:candidates] ?: @""] unsignedIntegerValue]>=2 && ![out containsObject:a])[out addObject:a];
+    for (NSDictionary *candidate in candidates) {
+        BOOL cooling = self.rootVisible && !candidate[@"navigationTabID"] &&
+            [self.branchCooldowns[[self branchKey:candidate]] doubleValue] > self.observationTime;
+        if (!cooling && ![self isDeferredCandidate:candidate]) continue;
+        NSDictionary *click = operation(@{@"act":@"CLICK", @"pos":candidate[@"bounds"] ?: @[]});
+        if (click) [out addObject:click];
+    }
     // XML class controls the core action pool; enforce the declared native axes
     // again here so unsupported directions cannot consume real gestures.
     NSMutableSet *keys = [NSMutableSet set];
@@ -389,6 +803,15 @@ static NSString *operationKey(NSDictionary *a) {
     return reopened;
 }
 - (void)clearPending {
+    self.pendingTab = nil;
+    self.protectingArrival = NO;
+    self.regionScenes = nil;
+    self.actionExecuted = NO;
+    self.leavingRegion = NO;
+    self.awaitingParent = nil;
+    [self.parentRoutes removeAllObjects];
+    [self.deferredEntries removeAllObjects];
+    self.selectingExhaustedExit = NO;
     self.pending = nil;
     self.stalledRejectionCount = 0;
     // Recovery starts a fresh observation window even when launch returns to
