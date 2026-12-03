@@ -7,6 +7,8 @@ import datetime as dt
 import hashlib
 import json
 import os
+import plistlib
+from xml.parsers.expat import ExpatError
 import re
 from pathlib import Path
 import signal
@@ -78,7 +80,12 @@ def parse_jetsam(header,body,bundle,process,target_pids,window_started=None):
     seen=set();victims=[];findings=[];candidates=[]
     for entry in processes:
         if not isinstance(entry,dict):raise ValueError('malformed Jetsam process')
-        name,pid=entry.get('name'),entry.get('id')
+        name,pid=entry.get('name'),entry.get('pid',entry.get('id'))
+        if 'id' in entry and 'pid' in entry and entry['id']!=entry['pid']:
+            raise ValueError('Jetsam PID aliases disagree')
+        if (type(pid) is int and pid == 0 and name == 'kernel_task'
+                and 'reason' not in entry and not {'bundleID','bundleIdentifier'} & entry.keys()):
+            continue
         if not isinstance(name,str) or not name or type(pid) is not int or pid<=0 or pid in seen:
             raise ValueError('ambiguous Jetsam identity')
         seen.add(pid)
@@ -98,7 +105,7 @@ def parse_jetsam(header,body,bundle,process,target_pids,window_started=None):
     # A structurally valid report predating the workload cannot be a current victim.
     if window_started is not None and when<window_started-dt.timedelta(seconds=2):return []
     for entry in candidates:
-        pid,reason=entry['id'],entry.get('reason')
+        pid,reason=entry.get('pid',entry.get('id')),entry.get('reason')
         # largestProcess and states never imply a kill; ownership comes from this run.
         if pid not in target_pids or timestamp(target_pids[pid])>when:raise ValueError('Jetsam target PID not bound to this run/time')
         if reason:
@@ -129,6 +136,37 @@ def parse(raw,bundle,process,target_pids=None,window_started=None):
     return dict(category=classification(exception,termination),timestamp=when.isoformat(),pid=body.get('pid'),
                 exception=exception,termination=termination,format='ips_309')
 
+def recognized_system_analytics(name, raw):
+    if name == '/DiagnosticLogs/Search/spotlight_heartbeat_last.log':
+        try:
+            heartbeat=plistlib.loads(raw.encode())
+        except (plistlib.InvalidFileException, ExpatError):
+            return False
+        return (isinstance(heartbeat,dict) and heartbeat.get('_reportProcessName')=='searchd'
+                and type(heartbeat.get('_reportPID')) is int and heartbeat['_reportPID']>0
+                and isinstance(heartbeat.get('_reportTime'),str)
+                and type(heartbeat.get('age_heartbeat')) is int)
+    filename=Path(name).name
+    sfa=re.fullmatch(r'SFA-(networking|CloudServices|local|pcs|swtransparency|sos|ckks)\.json-\d{4}-\d{2}-\d{2}-\d{6}(?:\.\d+)?\.ips',filename)
+    trial=re.fullmatch(r'proactive_event_tracker-com_apple_Trial-com_apple_triald-\d{4}-\d{2}-\d{2}-\d{6}\.ips',filename)
+    if not sfa and not trial:
+        return False
+    data=raw.lstrip()
+    header,offset=json.JSONDecoder().raw_decode(data)
+    if not isinstance(header,dict) or set(header)-{'bug_type','timestamp','os_version','roots_installed','incident_id'}:
+        return False
+    timestamp(header.get('timestamp'))
+    tail=data[offset:].strip()
+    if sfa and str(header.get('bug_type'))=='226':
+        body=json.loads(tail)
+        return (isinstance(body,dict) and set(body)=={'postTime','events'}
+                and type(body['postTime']) is int and isinstance(body['events'],list)
+                and all(isinstance(event,dict) and isinstance(event.get('eventType'),str)
+                        for event in body['events']))
+    if trial and str(header.get('bug_type'))=='303':
+        return tail.startswith('Message Group: com.apple.Trial-com.apple.triald\nMessage Name: TRILogEvent\n')
+    return False
+
 def assess(baseline, post, bundle, process, started, ended,target_pids=None):
     result=dict(schema_version=1,status='not_evaluated',collection='incomplete',scope=SCOPE,
                 bundleId=bundle,process=process,startedAt=started,endedAt=ended,findings=[],errors=[],
@@ -143,6 +181,10 @@ def assess(baseline, post, bundle, process, started, ended,target_pids=None):
         for name,raw in post.items():
             if baseline.get(name)==raw:result['excludedCount']+=1;continue
             try:
+                if isinstance(raw,bytes):raise ValueError('new or changed non-UTF-8 report')
+                if recognized_system_analytics(name,raw):
+                    result['excludedCount']+=1
+                    continue
                 if not name.endswith(('.ips','.crash')):raise ValueError('unsupported report format')
                 event=parse(raw,bundle,process,target_pids,begin)
                 if event is None:result['excludedCount']+=1;continue
@@ -194,7 +236,11 @@ def exported_files(directory, device, require_complete=True):
         if (type(entry.get('bytes')) is not int or entry['bytes']!=len(payload)
                 or len(payload)>10*1024*1024 or hashlib.sha256(payload).hexdigest()!=digest):
             raise OSError('native export size/hash mismatch')
-        files[remote]=payload.decode('utf-8');locals_seen.add(local)
+        # Equality on raw bytes can exclude an unchanged pre-run artifact.
+        # A changed opaque report is never treated as a clean observation.
+        try:files[remote]=payload.decode('utf-8')
+        except UnicodeDecodeError:files[remote]=payload
+        locals_seen.add(local)
     return files
 
 def snapshot(settings, directory, environment, timeout=30):
@@ -323,7 +369,6 @@ async def collect_worker(udid, directory):
                 raw=await manager.afc.get_file_contents(remote)
                 after=await manager.afc.stat(remote)
                 if info!=after or len(raw)!=int(info['st_size']):raise OSError('native report changed while reading')
-                raw.decode('utf-8') # unsupported encoding is incomplete, never silently dropped
                 local='%04d.raw'%len(files);(directory/local).write_bytes(raw)
                 files.append(dict(remote=remote,local=local,sha256=hashlib.sha256(raw).hexdigest(),bytes=len(raw)))
                 publish()

@@ -26,6 +26,20 @@ class FormatTests(unittest.TestCase):
             result=self.evaluate(jetsam([dict(name='App',id=pid,reason='per-process-limit')]))
             self.assertEqual(result['status'],'failed');self.assertEqual(result['findings'][0]['category'],'jetsam_kill')
             self.assertEqual(result['findings'][0]['pid'],pid)
+    def test_current_jetsam_pid_and_conflicting_alias(self):
+        event = jetsam([dict(name='kernel_task',pid=0),dict(name='App',pid=123),
+                        dict(name='Other',pid=55,reason='per-process-limit')])
+        self.assertEqual(self.evaluate(event)['status'],'passed')
+        event = jetsam([dict(name='App',pid=123,id=456,reason='per-process-limit')])
+        self.assertEqual(self.evaluate(event)['status'],'not_evaluated')
+        event = jetsam([dict(name='App',pid=123,reason='per-process-limit')])
+        self.assertEqual(self.evaluate(event)['findings'][0]['pid'],123)
+    def test_recognized_system_analytics_is_not_crash_evidence(self):
+        report = json.dumps(dict(bug_type='226',timestamp=STAMP))+'\n'+json.dumps(
+            dict(postTime=1793779500000,events=[dict(eventType='networkingHealthSummary')]))
+        self.assertEqual(self.evaluate(report,name='/SFA-networking.json-2026-11-04-080500.ips')['status'],'passed')
+        self.assertEqual(self.evaluate(report,name='App.ips')['status'],'not_evaluated')
+        self.assertEqual(self.evaluate(report+'junk',name='/SFA-networking.json-2026-11-04-080500.ips')['status'],'not_evaluated')
     def test_largest_or_listed_process_is_not_victim(self):
         raw=jetsam([dict(name='App',id=123,states=['frontmost']),dict(name='Other',id=55,reason='vm-pageshortage')],largestProcess='App')
         self.assertEqual(self.evaluate(raw)['status'],'passed')
