@@ -789,11 +789,18 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     FBAudit(audit,@{@"kind":@"keyboard_dismissal",@"result":inspected && dismissed ? @"explicit_hide_dispatched" : @"unavailable"});
                     if (inspected && dismissed) { finalSnapshotAvailable=NO; continue; }
                 }
+                BOOL regionalRecovery = regionEligible && regionEnabled && !regionExit &&
+                    [guard regionalRecoveryRequiredAtTime:CACurrentMediaTime()];
+                if (regionEligible && regionEnabled && !regionExit && !regionalRecovery &&
+                    [guard regionalExitBackoffAtTime:CACurrentMediaTime()]) {
+                    [NSThread sleepForTimeInterval:0.5];
+                    continue;
+                }
                 BOOL forwardAvailable = layeredNavigation && [guard hasForwardActionForCandidates:candidates];
                 BOOL exhaustionCandidate = !regionExit && page && remaining > 0 && !snapshotError &&
                     (selectionExhausted || (layeredNavigation ? !forwardAvailable :
                         ![guard hasAvailableActionForCandidates:candidates canGoBack:canGoBack]));
-                BOOL confirmedExhaustion = [guard confirmExhaustion:exhaustionCandidate
+                BOOL confirmedExhaustion = regionalRecovery || [guard confirmExhaustion:exhaustionCandidate
                                                                atTime:CACurrentMediaTime() context:actionContext];
                 if (exhaustionCandidate && !confirmedExhaustion) {
                     FBAudit(audit, @{@"kind":@"settling", @"reason":@"confirm_exhaustion",
@@ -801,10 +808,10 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     [NSThread sleepForTimeInterval:0.5];
                     continue;
                 }
-                NSArray *exitExclusions = confirmedExhaustion && layeredNavigation && !(selectionExhausted && exitUnavailable) ?
+                NSArray *exitExclusions = !regionalRecovery && confirmedExhaustion && layeredNavigation && !(selectionExhausted && exitUnavailable) ?
                     [guard exhaustedExitExclusionsForCandidates:candidates] : nil;
                 if (confirmedExhaustion && !exitExclusions) {
-                    NSUInteger reopened = [guard beginNextPassForCandidates:candidates canGoBack:canGoBack];
+                    NSUInteger reopened = regionalRecovery ? 0 : [guard beginNextPassForCandidates:candidates canGoBack:canGoBack];
                     if (reopened) {
                         selectionExhausted = NO;
                         FBAudit(audit, @{@"kind":@"exploration_pass", @"reason":@"revisit_effective_transitions",
@@ -813,7 +820,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     }
                     if(preserveProcess){stopReason=@"no_progress_exhausted";runError=FBError(@"Existing process exhausted; automatic restart disabled");break;}
                     if (recoveries >= 2) {
-                        stopReason = @"no_progress_exhausted";
+                        stopReason = regionalRecovery ? @"regional_escape_exhausted" : @"no_progress_exhausted";
                         FBAudit(audit, @{
                             @"kind" : @"exploration_exhausted",
                             @"reason" : stopReason,
@@ -821,20 +828,20 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                             @"candidateCount" : @(candidates.count)
                         });
                         runError =
-                            FBError(@"No unblocked accessibility actions after two bounded recoveries");
+                            FBError(regionalRecovery ? @"Regional escape failed after two bounded recoveries" : @"No unblocked accessibility actions after two bounded recoveries");
                         break;
                     }
                     ++recoveries;
                     selectionExhausted = NO;
                     FBAudit(audit, @{
                         @"kind" : @"recovery",
-                        @"reason" : @"no_available_action",
+                        @"reason" : regionalRecovery ? @"regional_escape_exhausted" : @"no_available_action",
                         @"method" : @"relaunch_without_data_clear",
                         @"attempt" : @(recoveries),
                         @"fingerprint" : guard.fingerprint
                     });
-                    NSLog(@"SOURCE_RECOVERY attempt=%lu reason=no_available_action",
-                          (unsigned long)recoveries);
+                    NSLog(@"SOURCE_RECOVERY attempt=%lu reason=%@",
+                          (unsigned long)recoveries,regionalRecovery ? @"regional_escape_exhausted" : @"no_available_action");
                     [graph resetContextAt:CACurrentMediaTime()];
                     [guard clearPending];
                     [business invalidatePending];finalSnapshotAvailable=NO;

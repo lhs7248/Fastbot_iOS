@@ -105,6 +105,7 @@ static NSString *operationKey(NSDictionary *a) {
 @property(nonatomic, strong) NSMutableSet *exitSources;
 @property(nonatomic) BOOL leavingRegion, rootVisible, actionExecuted;
 @property(nonatomic) NSUInteger regionalNoEffectStreak;
+@property(nonatomic) NSUInteger regionalExitFailures;
 @property(nonatomic, strong) NSMutableSet *regionScenes;
 @property(nonatomic, strong) NSMutableArray *sceneHistory;
 @property(nonatomic, strong) NSMutableArray<NSDictionary *> *parentRoutes;
@@ -506,6 +507,7 @@ static NSString *sceneKey(NSDictionary *page) {
     self.regionScenes = [NSMutableSet set];
     self.sceneHistory = [NSMutableArray array];
     self.regionalNoEffectStreak=0;
+    self.regionalExitFailures=0;
     self.leavingRegion = NO;
     self.exitAttempts = 0;
     self.rootEntry = nil;
@@ -556,11 +558,22 @@ static NSString *sceneKey(NSDictionary *page) {
         // A failed backtrack is not a new region arrival. Preserve the original
         // exploration age and allow a brief rediscovery interval before retrying.
         self.leavingRegion = NO;
-        self.nextExitRetry = now + 15;
+        self.nextExitRetry = now + 2;
+        ++self.regionalExitFailures;
         self.exitAttempts = 0;
     } else {
         [self resetRegionAt:now];
     }
+}
+- (BOOL)regionalExitBackoffAtTime:(NSTimeInterval)now {
+    return self.regionScenes && self.regionalExitFailures && now<self.nextExitRetry;
+}
+- (BOOL)regionalRecoveryRequiredAtTime:(NSTimeInterval)now {
+    // Only after repeated verified exit failures in a multi-region app.
+    // This is a last resort, never a confirmed hierarchical escape.
+    return self.regionScenes && self.visitedNavigationTabs.count>1 && !self.rootVisible &&
+        self.regionalExitFailures>=2 && now-self.regionStart>=85 &&
+        ([self regionalExitBackoffAtTime:now] || [@[@"exit_loop",@"exit_limit",@"exit_unavailable"] containsObject:self.regionDecision ?: @""]);
 }
 - (NSArray *)regionExclusionsForPage:(NSDictionary *)page atTime:(NSTimeInterval)now {
     self.observationTime = now;
@@ -959,6 +972,7 @@ static NSString *sceneKey(NSDictionary *page) {
     self.regionScenes = nil;
     self.actionExecuted = NO;
     self.regionalNoEffectStreak=0;
+    self.regionalExitFailures=0;
     self.leavingRegion = NO;
     self.awaitingParent = nil;
     [self.parentRoutes removeAllObjects];

@@ -68,8 +68,14 @@ int main(void) {
         [region observePage:deep inputVisible:NO];
         [region regionExclusionsForPage:deep atTime:80];
         [region regionExclusionsForPage:deep atTime:101];
+        NSCAssert([region regionalExitBackoffAtTime:102],@"failed exit must not resume arbitrary forward actions during backoff");
+        NSCAssert(![region regionalRecoveryRequiredAtTime:102],@"one failure cannot request relaunch");
+        NSCAssert(![region regionalExitBackoffAtTime:104],@"retry the exit after a short bounded settle");
         [region observePage:deep inputVisible:NO];
         NSCAssert([region regionExclusionsForPage:deep atTime:116], @"failed regional exit must retry within 15 seconds instead of restarting full budget");
+        [region observePage:deep inputVisible:NO];
+        [region regionExclusionsForPage:deep atTime:137];
+        NSCAssert([region regionalRecoveryRequiredAtTime:137],@"two verified failed exit windows beyond budget request bounded recovery");
         FBExplorationGuard *nativeExit = [FBExplorationGuard new];
         NSMutableDictionary *arrow = [button(@"Back",140) mutableCopy];
         arrow[@"recognition"] = @"inferred_header_back";

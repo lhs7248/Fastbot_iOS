@@ -18,6 +18,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable NSArray *)regionExclusionsForPage:(NSDictionary *)page atTime:(NSTimeInterval)now;
 - (BOOL)regionNeedsExitAtTime:(NSTimeInterval)now;
 - (BOOL)keyboardRegionNeedsExitAtTime:(NSTimeInterval)now;
+- (BOOL)regionalExitBackoffAtTime:(NSTimeInterval)now;
+- (BOOL)regionalRecoveryRequiredAtTime:(NSTimeInterval)now;
 - (nullable NSArray *)keyboardExitExclusionsForPage:(NSDictionary *)page atTime:(NSTimeInterval)now;
 @property(nonatomic, readonly, nullable) NSString *regionDecision;
 @property(nonatomic, readonly) NSString *regionScene;
