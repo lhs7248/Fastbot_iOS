@@ -83,6 +83,14 @@ int main(void) {
         [nativeExit observePage:nativeDeep inputVisible:NO];
         NSArray *alternateMask = [nativeExit regionExclusionsForPage:nativeDeep atTime:77];
         NSCAssert(alternateMask && ![alternateMask containsObject:back] && [alternateMask containsObject:click(arrow)], @"failed native return may attempt edge gesture once");
+        FBExplorationGuard *keyboardExit = [FBExplorationGuard new];
+        [keyboardExit observePage:home inputVisible:NO];
+        [keyboardExit regionExclusionsForPage:home atTime:0];
+        [keyboardExit observePage:nativeDeep inputVisible:YES];
+        NSCAssert(![keyboardExit keyboardExitExclusionsForPage:nativeDeep atTime:20], @"keyboard must not interrupt fresh exploration");
+        NSArray *keyboardMask=[keyboardExit keyboardExitExclusionsForPage:nativeDeep atTime:76];
+        NSCAssert(keyboardMask && [keyboardMask containsObject:back] && ![keyboardMask containsObject:click(arrow)] && [keyboardMask containsObject:click(first)], @"expired region can use verified return with keyboard visible");
+        NSCAssert(![keyboardExit keyboardExitExclusionsForPage:nativeDeep atTime:77], @"same keyboard page must not be repeatedly forced");
         FBExplorationGuard *fork = [FBExplorationGuard new];
         NSMutableDictionary *same = [first mutableCopy];
         same[@"bounds"] = second[@"bounds"];

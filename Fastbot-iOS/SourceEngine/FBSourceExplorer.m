@@ -377,6 +377,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
     NSTimeInterval nextCredentialProbe = 0;
     NSTimeInterval longestActionSeconds = 0;
     NSTimeInterval regionExitConfirmationUntil = 0;
+    NSTimeInterval nextKeyboardDismissal = 0;
     BOOL reserveLogged = NO;
     NSMutableSet *executedExcluded=[NSMutableSet set];
     NSArray *excludedModules=[NSJSONSerialization JSONObjectWithData:[(env[@"FASTBOT_BLOCKED_MODULES"] ?: @"[]") dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
@@ -685,8 +686,9 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                 NSString *actionContext=[guard exhaustionContextForCandidates:candidates canGoBack:canGoBack];
                 if (selectionExhausted && ![selectionExhaustedContext isEqual:actionContext])
                     selectionExhausted = NO;
-                BOOL layeredNavigation = !dismissingCard && !policy.readOnly && !business.configured && !inputVisible &&
+                BOOL regionEligible = !dismissingCard && !policy.readOnly && !business.configured &&
                     page && remaining > 0 && !snapshotError && canGoBack;
+                BOOL layeredNavigation = regionEligible && !inputVisible;
                 if (!layeredNavigation) [graph invalidate];
                 if (graph && layeredNavigation) {
                     if ([strategy isEqual:@"adaptive"] && CACurrentMediaTime() >= nextHintRead) {
@@ -707,12 +709,13 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                         NSLog(@"FB_ROUTE %@ %@ %@", [[NSISO8601DateFormatter new] stringFromDate:NSDate.date],
                               observation[@"scene"], observation[@"confirmedEntry"]);
                 }
-                NSArray *regionExit = layeredNavigation && regionEnabled ? [guard regionExclusionsForPage:page atTime:CACurrentMediaTime()] : nil;
-                if (layeredNavigation && regionEnabled && (guard.navigationOutcome || guard.cooldownHits)) {
+                NSArray *regionExit = regionEligible && regionEnabled ? (inputVisible ?
+                    [guard keyboardExitExclusionsForPage:page atTime:CACurrentMediaTime()] : [guard regionExclusionsForPage:page atTime:CACurrentMediaTime()]) : nil;
+                if (regionEligible && regionEnabled && (guard.navigationOutcome || guard.cooldownHits)) {
                     FBAudit(audit, @{@"kind":@"region_observation", @"outcome":guard.navigationOutcome ?: @"cooldown",
                                      @"cooldownHits":@(guard.cooldownHits), @"pageKey":page[@"pageKey"]});
                 }
-                if (layeredNavigation && guard.regionDecision) {
+                if (regionEligible && regionEnabled && guard.regionDecision) {
                     if ([@[@"cycle", @"region_budget"] containsObject:guard.regionDecision])
                         [graph settleRegionAt:CACurrentMediaTime() loop:[guard.regionDecision isEqual:@"cycle"]];
                     FBAudit(audit, @{@"kind":@"region_decision", @"reason":guard.regionDecision,
@@ -730,6 +733,24 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     }
                     [NSThread sleepForTimeInterval:0.1];
                     continue;
+                }
+                if (regionEligible && regionEnabled && inputVisible && !regionExit &&
+                    [guard regionNeedsExitAtTime:CACurrentMediaTime()] && CACurrentMediaTime() >= nextKeyboardDismissal) {
+                    nextKeyboardDismissal = CACurrentMediaTime()+10;
+                    __block BOOL dismissed = NO;
+                    BOOL inspected = FBPerformTargetOperation(testCase,app,^{
+                        XCUIElement *keyboard = app.keyboards.firstMatch;
+                        if (!keyboard.exists) return;
+                        // Only an explicit keyboard-dismiss control is eligible.
+                        // Return, Search, and Done may submit input, so never use them here.
+                        XCUIElementQuery *matches = [[keyboard descendantsMatchingType:XCUIElementTypeAny]
+                            matchingPredicate:[NSPredicate predicateWithFormat:@"label IN %@",@[@"Hide keyboard",@"Dismiss keyboard",@"隐藏键盘",@"收起键盘"]]];
+                        if (matches.count==1 && matches.firstMatch.enabled && matches.firstMatch.hittable) {
+                            [matches.firstMatch tap]; dismissed=YES;
+                        }
+                    });
+                    FBAudit(audit,@{@"kind":@"keyboard_dismissal",@"result":inspected && dismissed ? @"explicit_hide_dispatched" : @"unavailable"});
+                    if (inspected && dismissed) { finalSnapshotAvailable=NO; continue; }
                 }
                 BOOL forwardAvailable = layeredNavigation && [guard hasForwardActionForCandidates:candidates];
                 BOOL exhaustionCandidate = !regionExit && page && remaining > 0 && !snapshotError &&
@@ -995,7 +1016,7 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                 }
                 record[@"selectionInputCount"]=@(candidates.count);
                 record[@"selectionExclusionCount"]=@(exclusions.count);
-                if (layeredNavigation && regionEnabled) record[@"regionScene"] = guard.regionScene;
+                if (regionEligible && regionEnabled && (layeredNavigation || regionExit)) record[@"regionScene"] = guard.regionScene;
                 if (regionExit) record[@"regionExit"] = guard.regionDecision;
                 else if (exitExclusions) record[@"confirmedExhaustionExit"] = @YES;
                 else if (navigationExclusions) record[@"navigationPriority"] = @YES;

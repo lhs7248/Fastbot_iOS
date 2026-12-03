@@ -16,6 +16,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable NSArray<NSDictionary *> *)navigationExclusionsForCandidates:(NSArray<NSDictionary *> *)candidates;
 // Update the region budget from the current complete foreground observation.
 - (nullable NSArray *)regionExclusionsForPage:(NSDictionary *)page atTime:(NSTimeInterval)now;
+- (BOOL)regionNeedsExitAtTime:(NSTimeInterval)now;
+- (nullable NSArray *)keyboardExitExclusionsForPage:(NSDictionary *)page atTime:(NSTimeInterval)now;
 @property(nonatomic, readonly, nullable) NSString *regionDecision;
 @property(nonatomic, readonly) NSString *regionScene;
 @property(nonatomic, readonly) NSUInteger exitAttempts;

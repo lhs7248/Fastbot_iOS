@@ -100,6 +100,8 @@ static NSString *operationKey(NSDictionary *a) {
 @property(nonatomic, strong) NSMutableDictionary *branchCooldowns;
 @property(nonatomic) NSTimeInterval exitStarted;
 @property(nonatomic) NSTimeInterval nextExitRetry;
+@property(nonatomic) NSTimeInterval lastKeyboardExitAt;
+@property(nonatomic,copy) NSString *lastKeyboardExitScene;
 @property(nonatomic, strong) NSMutableSet *exitSources;
 @property(nonatomic) BOOL leavingRegion, rootVisible, actionExecuted;
 @property(nonatomic, strong) NSMutableSet *regionScenes;
@@ -493,6 +495,38 @@ static NSString *sceneKey(NSDictionary *page) {
     self.exitAttempts = 0;
     self.rootEntry = nil;
     self.nextExitRetry = 0;
+    self.lastKeyboardExitScene = nil;
+}
+- (BOOL)regionNeedsExitAtTime:(NSTimeInterval)now {
+    return self.regionScenes && now >= self.nextExitRetry &&
+        (self.leavingRegion || now-self.regionStart >= 75 ||
+         (now-self.regionStart >= 45 && now-self.lastNovelty >= 15) ||
+         (now-self.lastNovelty >= 15 && [self repeatingScenes]));
+}
+- (NSArray *)keyboardExitExclusionsForPage:(NSDictionary *)page atTime:(NSTimeInterval)now {
+    self.regionDecision=nil; self.navigationOutcome=nil; self.cooldownHits=0;
+    if (![self regionNeedsExitAtTime:now]) return nil;
+    NSString *scene = [s(page[@"structureToken"]) length] ? page[@"structureToken"] : sceneKey(page);
+    if ([self.lastKeyboardExitScene isEqual:scene] && now-self.lastKeyboardExitAt<15) return nil;
+    NSArray *candidates = page[@"candidates"] ?: @[];
+    NSArray *blocks = [self exclusionsForCandidates:candidates];
+    NSMutableSet *allowed = [NSMutableSet set];
+    for (NSDictionary *candidate in candidates) {
+        if (candidate[@"navigationTabID"] || [candidate[@"editable"] boolValue] || ![candidate[@"clickable"] boolValue] ||
+            ![self navigationCandidate:candidate] || ![@[@"native_role",@"inferred_header_back"] containsObject:candidate[@"recognition"] ?: @""]) continue;
+        NSDictionary *click=operation(@{@"act":@"CLICK",@"pos":candidate[@"bounds"] ?: @[]});
+        if (click && ![blocks containsObject:click]) [allowed addObject:click];
+    }
+    if (!allowed.count) return nil;
+    NSMutableOrderedSet *mask = [NSMutableOrderedSet orderedSetWithArray:blocks];
+    for (NSDictionary *action in [self availableOperations:candidates])
+        if (![allowed containsObject:action]) [mask addObject:action];
+    [mask addObject:@{@"act":@"BACK"}];
+    self.lastKeyboardExitScene=scene; self.lastKeyboardExitAt=now;
+    self.regionScene=scene;
+    self.regionDecision=@"keyboard_exit";
+    self.selectingExhaustedExit=YES;
+    return mask.array;
 }
 - (void)pauseFailedExitAt:(NSTimeInterval)now {
     if (self.visitedNavigationTabs.count > 1 && !self.rootVisible) {
