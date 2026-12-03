@@ -5,9 +5,14 @@
 #import "FBPhotoPermission.h"
 #import "FBRecoverableActionIssue.h"
 #import "FBOutcomeReserve.h"
+#import "FBSystemCredentialPrompt.h"
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
+        NSCAssert(FBSystemUpdateCredentialPrompt(@[@"输入密码以在今晚更新",@"稍后提醒我"]), @"system update passcode overlay");
+        NSCAssert(FBSystemUpdateCredentialPrompt(@[@"Enter Passcode to Update Tonight",@"Remind Me Later"]), @"English update overlay");
+        NSCAssert(!FBSystemUpdateCredentialPrompt(@[@"输入密码",@"登录"]), @"ordinary app sign-in is distinct");
+        NSCAssert(!FBSystemUpdateCredentialPrompt(@[@"更新应用",@"稍后提醒我"]), @"ordinary update message is distinct");
         NSCAssert(FBOutcomeReserve(0, NO) == 4, @"minimum generic observation reserve");
         NSCAssert(FBOutcomeReserve(16.4, NO) >= 18.4, @"slow navigation must reserve a confirmed final observation");
         NSCAssert(FBOutcomeReserve(100, NO) == 25, @"generic observation reserve is bounded");

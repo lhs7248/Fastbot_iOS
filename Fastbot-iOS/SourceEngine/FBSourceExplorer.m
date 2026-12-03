@@ -2,6 +2,8 @@
 #import "FBRecoverableActionIssue.h"
 #import "FBVisualObstruction.h"
 #import "FBOutcomeReserve.h"
+#import "FBSystemCredentialPrompt.h"
+#import <Vision/Vision.h>
 #import "FBPhotoPermission.h"
 #import <UIKit/UIKit.h>
 #import "FBExplorationGuard.h"
@@ -13,6 +15,21 @@
 #import <QuartzCore/QuartzCore.h>
 
 static void FBAudit(NSFileHandle *file, NSDictionary *event);
+static NSInteger FBProbeSystemCredentialScreen(XCUIScreenshot *screenshot) {
+    CGImageRef image = screenshot.image.CGImage;
+    if (!image) return -1;
+    VNRecognizeTextRequest *request = [VNRecognizeTextRequest new];
+    request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
+    request.recognitionLanguages = @[@"zh-Hans", @"en-US"];
+    VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
+    if (![handler performRequests:@[request] error:nil]) return -1;
+    NSMutableArray *lines = [NSMutableArray array];
+    for (VNRecognizedTextObservation *observation in request.results) {
+        NSString *line = [observation topCandidates:1].firstObject.string;
+        if (line.length) [lines addObject:line];
+    }
+    return FBSystemUpdateCredentialPrompt(lines) ? 1 : 0;
+}
 // XCTest may report a failed query or gesture directly to the test case.
 static BOOL FBPerformTargetOperation(XCTestCase *testCase, XCUIApplication *app, void (^operation)(void)) {
     if (@available(iOS 14.5, *)) {
@@ -355,6 +372,9 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
     FBBusinessDepth *business=[[FBBusinessDepth alloc] initWithEnvironment:env startTime:runStarted deadline:deadline];
     if(!business.valid){[audit closeFile];[engine close];if(error)*error=FBError(@"Invalid bounded business profile");return NO;}
     BOOL finalSnapshotAvailable=NO;
+    BOOL initialCredentialProbe = YES;
+    NSUInteger noEffectsAtCredentialProbe = 0;
+    NSTimeInterval nextCredentialProbe = 0;
     NSTimeInterval longestActionSeconds = 0;
     BOOL reserveLogged = NO;
     NSMutableSet *executedExcluded=[NSMutableSet set];
@@ -394,6 +414,26 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     runError = FBError(@"Host requested exploration stop; preserving failure evidence");
                     FBAudit(audit, @{@"kind":@"stop_requested", @"reason":stopReason});
                     break;
+                }
+                if (!policy.readOnly && !business.configured &&
+                    (initialCredentialProbe || (guard.noEffectCount >= noEffectsAtCredentialProbe + 2 && CACurrentMediaTime() >= nextCredentialProbe))) {
+                    initialCredentialProbe = NO;
+                    noEffectsAtCredentialProbe = guard.noEffectCount;
+                    nextCredentialProbe = CACurrentMediaTime() + 10;
+                    XCUIScreenshot *picture = XCUIScreen.mainScreen.screenshot;
+                    NSInteger credential = FBProbeSystemCredentialScreen(picture);
+                    if (credential != 0) FBAudit(audit,@{@"kind":@"system_credential_probe",@"result":credential > 0 ? @"update_passcode_prompt" : @"unavailable"});
+                    if (credential > 0) {
+                        [graph invalidate];
+                        finalSnapshotAvailable = NO;
+                        stopReason = @"system_credential_prompt";
+                        runError = FBError(@"System update passcode prompt requires manual dismissal");
+                        XCTAttachment *attachment = [XCTAttachment attachmentWithScreenshot:picture];
+                        attachment.name = @"system-credential-prompt";
+                        attachment.lifetime = XCTAttachmentLifetimeKeepAlways;
+                        [testCase addAttachment:attachment];
+                        break;
+                    }
                 }
                 if (policy.readOnly && (springboard.alerts.firstMatch.exists || app.alerts.firstMatch.exists || app.sheets.firstMatch.exists)) {
                     stopReason=@"readonly_alert_blocked";

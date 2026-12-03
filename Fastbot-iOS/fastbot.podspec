@@ -62,7 +62,7 @@ Pod::Spec.new do |s|
     ss.source_files = 'SourceEngine/**/*.{h,hpp,m,mm,cpp}'
     ss.public_header_files = 'SourceEngine/FB*.h'
     ss.header_mappings_dir = 'SourceEngine'
-    ss.frameworks = ['XCTest', 'QuartzCore']
+    ss.frameworks = ['XCTest', 'QuartzCore', 'Vision']
     ss.libraries = 'c++'
     ss.pod_target_xcconfig = {
       'CLANG_CXX_LANGUAGE_STANDARD' => 'c++14',
