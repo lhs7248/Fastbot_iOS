@@ -1,6 +1,44 @@
 #import "FBTreeAdapter.h"
 #import <math.h>
+#import <CommonCrypto/CommonDigest.h>
 static NSString *str(id x) { return [x isKindOfClass:NSString.class] ? x : @""; }
+static NSString *token(NSString *value) {
+    NSData *input = [value dataUsingEncoding:NSUTF8StringEncoding];
+    unsigned char bytes[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(input.bytes, (CC_LONG)input.length, bytes);
+    NSMutableString *result = [NSMutableString string];
+    for (int i = 0; i < 12; i++) [result appendFormat:@"%02x", bytes[i]];
+    return result;
+}
+static NSString *normalizedValue(NSString *value) {
+    return [value stringByReplacingOccurrencesOfString:@"[0-9]+" withString:@"#"
+        options:NSRegularExpressionSearch range:NSMakeRange(0,value.length)];
+}
+// A set of roles collapses repeated list rows. Instance data never enters the scene digest.
+static NSDictionary *projection(NSString *activity, NSMutableArray *items) {
+    NSMutableSet *structure = [NSMutableSet set];
+    NSMutableArray *content = [NSMutableArray array];
+    for (NSUInteger i = 0; i < items.count; ++i) {
+        NSMutableDictionary *c = [items[i] mutableCopy];
+        NSString *identity = [str(c[@"identifier"]) length] ? c[@"identifier"] : str(c[@"label"]);
+        NSArray *path = c[@"nativePath"];
+        NSString *role = [NSString stringWithFormat:@"%@/%lu/%@/%@/%@", c[@"role"],
+            (unsigned long)path.count, c[@"clickable"], c[@"scrollable"], c[@"navigationGroup"] ?: @""];
+        if (c[@"navigationTabID"] || [c[@"recognition"] isEqual:@"inferred_header_back"] ||
+            [c[@"role"] isEqual:@"button"]) {
+            role = [role stringByAppendingFormat:@"/%@", normalizedValue(identity)];
+        }
+        [structure addObject:role];
+        [content addObject:str(c[@"label"])];
+        c[@"entryToken"] = c[@"navigationTabID"] ? token(c[@"navigationTabID"]) :
+            token([NSString stringWithFormat:@"%@/%@/%@", role, normalizedValue(identity),
+                   path.count ? path.lastObject : c[@"path"]]);
+        items[i] = c;
+    }
+    NSString *title = [activity hasPrefix:@"ios-source-"] ? @"layout" : normalizedValue(activity);
+    return @{@"structureToken":token([title stringByAppendingFormat:@"|%@", [structure.allObjects sortedArrayUsingSelector:@selector(compare:)]]),
+             @"instanceToken":token([content componentsJoinedByString:@"|"])};
+}
 static NSString *escape(NSString *s) {
     for (NSArray *p in @[
              @[ @"&", @"&amp;" ], @[ @"<", @"&lt;" ], @[ @">", @"&gt;" ], @[ @"\"", @"&quot;" ],
@@ -219,6 +257,7 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
     if (click || scroll) {
         NSMutableDictionary *candidate = [@{
             @"identifier" : ident,
+            @"role":kind,
             @"liveIdentity" : liveIdentity,
             @"recognition" : isHeaderBack ? @"inferred_header_back" : inferred ? (n[@"readOnlyClick"] ? @"reviewed_inferred_label" : @"inferred_label") : @"native_role",
             @"nativePath" : n[@"nativePath"] ?: @[],
@@ -345,7 +384,9 @@ static void activityHeaders(NSDictionary *node, NSArray *viewport, NSMutableSet 
     NSMutableSet *headers=[NSMutableSet set];activityHeaders(snapshot,[snapshot isKindOfClass:NSDictionary.class]?snapshot[@"frame"]:nil,headers);
     NSString *activityKey=headers.count==1 ? [NSString stringWithFormat:@"%@/header/%@",str(bundleID),headers.anyObject] :
         [NSString stringWithFormat:@"ios-source-%016llx",(unsigned long long)hash];
+    NSDictionary *identity = projection(activityKey, candidates);
     return @{
+        @"structureToken":identity[@"structureToken"], @"instanceToken":identity[@"instanceToken"],
         @"activityKey":activityKey,
         @"xml" : xml,
         @"pageKey" : [NSString stringWithFormat:@"ios-source-%016llx", (unsigned long long)hash],
