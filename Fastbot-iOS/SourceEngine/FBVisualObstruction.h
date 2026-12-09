@@ -1,6 +1,61 @@
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 
+static inline void FBCollectCancellationButtons(NSArray *nodes, NSUInteger depth,
+                                                NSMutableArray *cancel, NSMutableArray *destructive) {
+    for (NSDictionary *node in nodes) {
+        NSString *kind = node[@"kind"];
+        NSString *label = [node[@"label"] isKindOfClass:NSString.class] ? node[@"label"] : @"";
+        if (node[@"enabled"] && ![node[@"enabled"] boolValue]) continue;
+        if ([@[@"button", @"other"] containsObject:kind ?: @""] && [node[@"frame"] count] == 4) {
+            if ([@[@"取消", @"取消注销", @"cancel"] containsObject:label.lowercaseString]) [cancel addObject:node];
+            if ([@[@"去注销", @"确认注销", @"注销账号", @"注销实名", @"delete account",
+                   @"close account", @"deactivate account"] containsObject:label.lowercaseString]) [destructive addObject:node];
+        }
+        if (depth && [kind isEqual:@"other"] && !label.length)
+            FBCollectCancellationButtons(node[@"children"], depth - 1, cancel, destructive);
+    }
+}
+
+static inline void FBCollectCancellationPaths(NSDictionary *node, double screenHeight, NSMutableSet *paths) {
+    NSArray *container = node[@"frame"];
+    NSMutableArray *cancel = [NSMutableArray array], *destructive = [NSMutableArray array];
+    if (container.count == 4 && [container[3] doubleValue] > 0 &&
+        [container[3] doubleValue] <= screenHeight * .8)
+        FBCollectCancellationButtons(node[@"children"], 2, cancel, destructive);
+    for (NSDictionary *safe in cancel) for (NSDictionary *danger in destructive) {
+        NSArray *a = safe[@"frame"], *b = danger[@"frame"], *path = safe[@"nativePath"];
+        double ax = [a[0] doubleValue], bx = [b[0] doubleValue];
+        double aw = [a[2] doubleValue], bw = [b[2] doubleValue];
+        double ah = [a[3] doubleValue], bh = [b[3] doubleValue];
+        double gap = MAX(ax - bx - bw, bx - ax - aw);
+        CGRect scope = CGRectMake([container[0] doubleValue], [container[1] doubleValue],
+                                   [container[2] doubleValue], [container[3] doubleValue]);
+        CGRect safeRect = CGRectMake(ax, [a[1] doubleValue], aw, ah);
+        CGRect dangerRect = CGRectMake(bx, [b[1] doubleValue], bw, bh);
+        if (path.count && CGRectContainsRect(scope, safeRect) && CGRectContainsRect(scope, dangerRect) &&
+            aw >= 44 && bw >= 44 && ah >= 28 && bh >= 28 &&
+            fabs([a[1] doubleValue] + ah/2 - [b[1] doubleValue] - bh/2) <= 12 &&
+            gap >= -2 && gap <= 40) [paths addObject:path];
+    }
+    for (NSDictionary *child in node[@"children"]) FBCollectCancellationPaths(child, screenHeight, paths);
+}
+
+static inline NSDictionary *FBAccountCancelTarget(NSDictionary *tree, NSArray *candidates) {
+    NSMutableSet *paths = [NSMutableSet set];
+    NSArray *screen = tree[@"frame"];
+    if (screen.count != 4 || [screen[3] doubleValue] <= 0) return nil;
+    FBCollectCancellationPaths(tree, [screen[3] doubleValue], paths);
+    if (paths.count != 1) return nil;
+    NSDictionary *target = nil;
+    for (NSDictionary *candidate in candidates) {
+        if (![candidate[@"clickable"] boolValue] || ![paths containsObject:candidate[@"nativePath"] ?: @[]]) continue;
+        if (target) return nil;
+        target = candidate;
+    }
+    return target;
+}
+
 // A screenshot alone never supplies an action. This verifies the glyph only
 // inside an independently qualified, fresh accessibility sheet-header hint.
 static inline BOOL FBHasVisualCloseGlyph(CGImageRef image, CGRect screen, NSArray *bounds) {

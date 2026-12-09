@@ -15,10 +15,65 @@ int main(void) {
         FBExplorationGuard *guard = [FBExplorationGuard new];
         NSDictionary *list = button(@"Collection", 10), *first = button(@"First", 20), *second = button(@"Second", 40);
         NSDictionary *back = @{@"act":@"BACK"};
+        NSDictionary *verifiedBack = @{@"act":@"BACK", @"exitPostcondition":@"parent"};
+        FBExplorationGuard *verified = [FBExplorationGuard new];
+        observe(verified, @"parent", @[list]);
+        [verified recordAction:click(list) executed:YES reason:@""];
+        observe(verified, @"child", @[]);
+        [verified recordAction:verifiedBack executed:YES reason:@""];
+        NSDictionary *unexpected = [verified observePage:@{@"pageKey":@"unexpected", @"activityKey":@"unexpected",
+            @"candidates":@[]} inputVisible:NO];
+        NSCAssert([unexpected[@"exitOutcome"] isEqual:@"unexpected_or_unconfirmed"] &&
+            [unexpected[@"observedChange"] boolValue] && [unexpected[@"effect"] isEqual:@"no_observable_change"],
+            @"a change to the wrong page cannot become an effective exit");
+        NSCAssert(verified.hasObservedParent, @"an unexpected destination preserves the known parent");
+        [verified recordAction:verifiedBack executed:YES reason:@""];
+        NSDictionary *arrival = [verified observePage:@{@"pageKey":@"parent", @"activityKey":@"parent",
+            @"candidates":@[list]} inputVisible:NO];
+        NSCAssert([arrival[@"exitOutcome"] isEqual:@"confirmed"], @"known parent is verified");
+        FBExplorationGuard *previewGuard = [FBExplorationGuard new];
+        observe(previewGuard, @"parent", @[list]);
+        [previewGuard recordAction:click(list) executed:YES reason:@""];
+        NSDictionary *preview=@{@"pageKey":@"preview",@"activityKey":@"preview",
+            @"escapeGesture":@"preview_tap",@"candidates":@[]};
+        [previewGuard observePage:preview inputVisible:NO];
+        [previewGuard regionExclusionsForPage:preview atTime:0];
+        [previewGuard recordAction:verifiedBack executed:YES reason:@""];
+        NSDictionary *middle=@{@"pageKey":@"middle",@"activityKey":@"middle",
+            @"escapeGesture":@"edge_back",@"candidates":@[]};
+        NSDictionary *partial=[previewGuard observePage:middle inputVisible:NO];
+        NSCAssert([partial[@"exitOutcome"] isEqual:@"intermediate_layer"], @"closing a preview is partial progress");
+        NSCAssert([previewGuard regionExclusionsForPage:middle atTime:4] &&
+            [previewGuard.regionDecision isEqual:@"intermediate_ascend"], @"intermediate layer continues exit immediately");
+        FBExplorationGuard *slowGuard = [FBExplorationGuard new];
+        NSDictionary *slowRoot=@{@"pageKey":@"slow-root",@"activityKey":@"slow-root",@"candidates":@[list]};
+        [slowGuard observePage:slowRoot inputVisible:NO];
+        [slowGuard regionExclusionsForPage:slowRoot atTime:0];
+        for (NSString *level in @[@"level-one", @"level-two"]) {
+            NSMutableDictionary *slowClick=[click(list) mutableCopy];
+            slowClick[@"elapsedSeconds"]=@12;
+            [slowGuard recordAction:slowClick executed:YES reason:@""];
+            observe(slowGuard,level,@[list]);
+        }
+        NSCAssert(![slowGuard regionNeedsExitAtTime:44] && [slowGuard regionNeedsExitAtTime:46],
+            @"deep and slow route keeps a larger bounded budget for exiting");
         NSMutableDictionary *one = [button(@"A", 60) mutableCopy], *two = [button(@"B", 80) mutableCopy];
         [one addEntriesFromDictionary:@{@"navigationSelected":@YES, @"navigationGroup":@"group", @"navigationTabID":@"a"}];
         [two addEntriesFromDictionary:@{@"navigationGroup":@"group", @"navigationTabID":@"b"}];
         NSArray *root = @[list, one, two], *rows = @[first, second];
+        FBExplorationGuard *drawerGuard = [FBExplorationGuard new];
+        observe(drawerGuard, @"root", root);
+        NSDictionary *drawerPage = @{@"pageKey":@"drawer", @"activityKey":@"drawer",
+            @"escapeGesture":@"drawer_swipe_left", @"candidates":@[]};
+        [drawerGuard observePage:drawerPage inputVisible:NO];
+        NSDictionary *drawerBack = @{@"act":@"BACK", @"exitPostcondition":@"drawer"};
+        [drawerGuard recordAction:drawerBack executed:YES reason:@""];
+        NSCAssert([[[drawerGuard observePage:drawerPage inputVisible:NO] objectForKey:@"exitOutcome"] isEqual:@"no_arrival"],
+            @"a drawer still on screen cannot confirm exit");
+        [drawerGuard recordAction:drawerBack executed:YES reason:@""];
+        NSDictionary *closed = [drawerGuard observePage:@{@"pageKey":@"root", @"activityKey":@"root",
+            @"candidates":root} inputVisible:NO];
+        NSCAssert([closed[@"exitOutcome"] isEqual:@"confirmed"], @"drawer disappearance restores the original selected tab");
         observe(guard, @"root", root);
         [guard recordAction:click(list) executed:YES reason:@""];
         observe(guard, @"list", rows);

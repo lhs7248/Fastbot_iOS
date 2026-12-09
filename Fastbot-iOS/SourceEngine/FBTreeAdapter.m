@@ -103,6 +103,15 @@ static BOOL pageCounter(NSString *label) {
     return [label rangeOfString:@"^\\s*[0-9]+\\s*/\\s*[0-9]+\\s*$"
                        options:NSRegularExpressionSearch].location != NSNotFound;
 }
+static BOOL isAccountCancellation(NSString *label) {
+    NSString *title = [[label stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+    if ([title hasPrefix:@"取消"] || [title hasPrefix:@"暂不"] || [title hasPrefix:@"不注销"] ||
+        [title hasPrefix:@"cancel "] || [title hasPrefix:@"keep "] || [title hasPrefix:@"do not "]) return NO;
+    return [title containsString:@"注销"] || [title containsString:@"註銷"] ||
+        [title containsString:@"delete account"] || [title containsString:@"delete my account"] ||
+        [title containsString:@"close account"] || [title containsString:@"deactivate account"] ||
+        [title containsString:@"deregister"];
+}
 static BOOL containsCounter(NSDictionary *node) {
     if (![node isKindOfClass:NSDictionary.class]) return NO;
     if (pageCounter(str(node[@"label"]))) return YES;
@@ -110,21 +119,73 @@ static BOOL containsCounter(NSDictionary *node) {
         if (containsCounter(child)) return YES;
     return NO;
 }
-static BOOL headerBack(NSDictionary *node, NSArray *siblings, NSArray *screen) {
+static BOOL hasAlignedHeaderTitle(NSArray *nodes, NSArray *screen, double centerY, NSUInteger depth) {
+    for (NSDictionary *node in nodes) {
+        NSArray *frame = node[@"frame"];
+        if ([node[@"kind"] isEqual:@"staticText"] && str(node[@"label"]).length && numbers(frame) &&
+            fabs([frame[0] doubleValue] + [frame[2] doubleValue]/2 -
+                ([screen[0] doubleValue] + [screen[2] doubleValue])/2) < 24 &&
+            fabs([frame[1] doubleValue] + [frame[3] doubleValue]/2 - centerY) < 20) return YES;
+        if (depth && [node[@"kind"] isEqual:@"other"] && !str(node[@"label"]).length &&
+            hasAlignedHeaderTitle(node[@"children"], screen, centerY, depth - 1)) return YES;
+    }
+    return NO;
+}
+
+static BOOL hasSegmentedHeader(NSArray *siblings, NSArray *screen, double centerY) {
+    double centerX = ([screen[0] doubleValue] + [screen[2] doubleValue]) / 2;
+    double leftEdge = -INFINITY, rightEdge = INFINITY;
+    for (NSDictionary *item in siblings) {
+        NSArray *frame = item[@"frame"];
+        if (![@[@"other", @"button", @"tab"] containsObject:str(item[@"kind"])] ||
+            !str(item[@"label"]).length || !numbers(frame)) continue;
+        double x = [frame[0] doubleValue], w = [frame[2] doubleValue], h = [frame[3] doubleValue];
+        if (w < 28 || h < 18 || h > 54 ||
+            fabs([frame[1] doubleValue] + h/2 - centerY) > 12) continue;
+        if (x + w <= centerX && centerX - x <= 120) leftEdge = MAX(leftEdge, x + w);
+        if (x >= centerX && x + w - centerX <= 120) rightEdge = MIN(rightEdge, x);
+    }
+    return rightEdge - leftEdge <= 80;
+}
+
+static BOOL headerBack(NSDictionary *node, NSArray *siblings, NSArray *screen, NSArray *headerChildren) {
     if (![str(node[@"kind"]) isEqual:@"other"] || str(node[@"label"]).length ||
         !numbers(node[@"frame"]) || !numbers(screen)) return NO;
     NSArray *f = node[@"frame"];
     double x=[f[0] doubleValue], y=[f[1] doubleValue], w=[f[2] doubleValue], h=[f[3] doubleValue];
     if (x < 0 || x > 24 || y < 20 || y > 100 || w < 16 || w > 60 || h < 28 || h > 60) return NO;
-    for (NSDictionary *sibling in siblings) {
-        if (![str(sibling[@"kind"]) isEqual:@"staticText"] || !str(sibling[@"label"]).length ||
-            !numbers(sibling[@"frame"])) continue;
-        NSArray *t=sibling[@"frame"];
-        double center=[t[0] doubleValue]+[t[2] doubleValue]/2;
-        if (fabs(center-([screen[0] doubleValue]+[screen[2] doubleValue])/2) < 24 &&
-            fabs([t[1] doubleValue]+[t[3] doubleValue]/2-y-h/2) < 20) return YES;
+    if (headerChildren && [node[@"children"] count]) return NO;
+    return hasAlignedHeaderTitle(siblings, screen, y+h/2, headerChildren ? 2 : 0) ||
+        hasAlignedHeaderTitle(headerChildren, screen, y+h/2, 2) ||
+        (![node[@"children"] count] &&
+         (hasSegmentedHeader(siblings, screen, y+h/2) || hasSegmentedHeader(headerChildren, screen, y+h/2)));
+}
+
+static NSString *drawerExitGesture(NSDictionary *node, NSArray *screen) {
+    if (!numbers(screen)) return nil;
+    NSArray *children = node[@"children"];
+    if ([node[@"kind"] isEqual:@"other"] && children.count == 2 && numbers(node[@"frame"])) {
+        NSArray *outer = node[@"frame"];
+        double x = [screen[0] doubleValue], y = [screen[1] doubleValue];
+        double w = [screen[2] doubleValue] - x, h = [screen[3] doubleValue] - y;
+        NSDictionary *backdrop = children[0], *panel = children[1];
+        NSArray *f = backdrop[@"frame"], *p = panel[@"frame"];
+        if ([backdrop[@"kind"] isEqual:@"other"] && !str(backdrop[@"label"]).length &&
+            ![backdrop[@"children"] count] && [f isEqual:outer] &&
+            [panel[@"kind"] isEqual:@"other"] && [panel[@"children"] count] >= 2 && numbers(p) &&
+            fabs([outer[0] doubleValue] - x) <= 2 && fabs([outer[1] doubleValue] - y) <= 2 &&
+            fabs([outer[2] doubleValue] - w) <= 2 && fabs([outer[3] doubleValue] - h) <= 2 &&
+            fabs([p[1] doubleValue] - y) <= 2 && fabs([p[3] doubleValue] - h) <= 2 &&
+            [p[2] doubleValue] >= w * .60 && [p[2] doubleValue] <= w * .92) {
+            if (fabs([p[0] doubleValue] - x) <= 2) return @"drawer_swipe_left";
+            if (fabs([p[0] doubleValue] + [p[2] doubleValue] - x - w) <= 2) return @"drawer_swipe_right";
+        }
     }
-    return NO;
+    for (NSDictionary *child in children) {
+        NSString *gesture = drawerExitGesture(child, screen);
+        if (gesture) return gesture;
+    }
+    return nil;
 }
 static BOOL nativeClickDescendant(NSDictionary *node, NSArray *frame) {
     for (NSDictionary *child in node[@"children"]) {
@@ -144,27 +205,54 @@ static NSString *liveKey(NSDictionary *n, NSString *label) {
     return [NSString stringWithFormat:@"%@|%@|%@|%@", n[@"type"] ?: @0,
             str(n[@"identifier"]), label, n[@"frame"] ?: @[]];
 }
-// Native bars and custom bottom bars expose individual selectable controls.
-static NSDictionary<NSString *, NSDictionary *> *navigationTabs(NSDictionary *node, NSArray *screen) {
+static void collectTabControls(NSDictionary *node, NSUInteger wrapperDepth, NSMutableArray *controls) {
+    for (NSDictionary *child in node[@"children"]) {
+        if (child[@"enabled"] && ![child[@"enabled"] boolValue]) continue;
+        NSString *kind = child[@"kind"];
+        if ([@[@"button", @"tab"] containsObject:kind ?: @""]) {
+            [controls addObject:child];
+        } else if (wrapperDepth && [kind isEqual:@"other"] && !str(child[@"label"]).length) {
+            collectTabControls(child, wrapperDepth - 1, controls);
+        }
+    }
+}
+
+// Key by snapshot node identity so a duplicate label elsewhere cannot inherit a Tab.
+static NSDictionary<NSValue *, NSDictionary *> *navigationTabs(NSDictionary *node, NSArray *screen) {
     if (!numbers(screen) || !numbers(node[@"frame"])) return nil;
     NSArray *frame = node[@"frame"];
     double width = [screen[2] doubleValue] - [screen[0] doubleValue];
     double height = [screen[3] doubleValue] - [screen[1] doubleValue];
     BOOL native = [node[@"kind"] isEqual:@"tabBar"] || [node[@"kind"] isEqual:@"tabGroup"];
+    if (native && ([frame[2] doubleValue] < width * .6 ||
+                   [frame[1] doubleValue] < [screen[1] doubleValue] + height * .78)) return nil;
     if (!native && (![node[@"kind"] isEqual:@"other"] || [frame[2] doubleValue] < width * 0.6 ||
         [frame[1] doubleValue] < [screen[1] doubleValue] + height * 0.8 || [frame[3] doubleValue] > 100)) return nil;
 
     NSMutableDictionary *labels = [NSMutableDictionary dictionary];
     NSUInteger selected = 0;
     double right = -INFINITY;
-    for (NSDictionary *child in node[@"children"]) {
-        if (![child[@"kind"] isEqual:@"button"] && ![child[@"kind"] isEqual:@"tab"]) continue;
+    NSMutableArray *controls = [NSMutableArray array];
+    collectTabControls(node, native ? 3 : 0, controls);
+    double rowCenter = 0;
+    for (NSDictionary *child in controls) {
         NSArray *f = child[@"frame"];
         NSString *label = str(child[@"label"]);
         if (!numbers(f) || !label.length || labels[label] ||
-            [f[0] doubleValue] < right - 1 || [f[2] doubleValue] <= 0 || [f[3] doubleValue] <= 0 ||
-            [f[1] doubleValue] < [frame[1] doubleValue] - 1 ||
-            [f[1] doubleValue] + [f[3] doubleValue] > [frame[1] doubleValue] + [frame[3] doubleValue] + 1) return nil;
+            [f[0] doubleValue] < right - 1 || [f[2] doubleValue] <= 0 || [f[3] doubleValue] <= 0) return nil;
+        double top = [f[1] doubleValue], bottom = top + [f[3] doubleValue];
+        double barTop = [frame[1] doubleValue], barBottom = barTop + [frame[3] doubleValue];
+        if (native) {
+            double center = (top + bottom) / 2;
+            if ([f[0] doubleValue] < [screen[0] doubleValue] ||
+                [f[0] doubleValue] + [f[2] doubleValue] > [screen[2] doubleValue] ||
+                top < [screen[1] doubleValue] || bottom > [screen[3] doubleValue] ||
+                bottom <= barTop || top >= barBottom ||
+                (labels.count && fabs(center - rowCenter) > 12)) return nil;
+            if (!labels.count) rowCenter = center;
+        } else if (top < barTop - 1 || bottom > barBottom + 1) {
+            return nil;
+        }
         right = [f[0] doubleValue] + [f[2] doubleValue];
         labels[label] = child;
         if ([child[@"selected"] boolValue]) ++selected;
@@ -180,7 +268,8 @@ static NSDictionary<NSString *, NSDictionary *> *navigationTabs(NSDictionary *no
     NSMutableDictionary *ids = [NSMutableDictionary dictionary];
     for (NSString *label in labels) {
         NSString *identity = [NSString stringWithFormat:@"%@/%lu:%@", group, (unsigned long)label.length, label];
-        ids[label] = @{@"id":identity, @"group":group, @"fullyVisible":@(fullyVisible)};
+        ids[[NSValue valueWithNonretainedObject:labels[label]]] =
+            @{@"id":identity, @"group":group, @"fullyVisible":@(fullyVisible), @"nativeBottomBar":@(native)};
     }
     return ids;
 }
@@ -255,7 +344,7 @@ static void collectSheetDismissHints(NSDictionary *parent, NSArray *screen, NSMu
 
 static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bundle, NSMutableString *xml,
                  NSMutableString *structure, NSMutableArray *candidates, NSUInteger *count,
-                 BOOL ancestorEnabled, NSMutableDictionary *clickRegions, NSMutableDictionary *liveCounts, BOOL isHeaderBack, BOOL insideWeb, NSMutableSet *scrollRegions, NSDictionary *tab, NSString *recordFamily, BOOL sheetDismiss) {
+                 BOOL ancestorEnabled, NSMutableDictionary *clickRegions, NSMutableDictionary *liveCounts, BOOL isHeaderBack, BOOL insideWeb, NSMutableSet *scrollRegions, NSDictionary *inheritedTabs, NSString *recordFamily, BOOL sheetDismiss, NSArray *headerChildren) {
     if (![n isKindOfClass:NSDictionary.class] || [FBTreeAdapter isSystemInputContainer:n])
         return;
     (*count)++;
@@ -285,7 +374,8 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
         b = 0;
     }
     NSString *label = secure ? @"" : str(n[@"label"]);
-    NSDictionary *tabs = enabled && valid && !insideWeb ? navigationTabs(n, screen) : nil;
+    NSDictionary *tab = inheritedTabs[[NSValue valueWithNonretainedObject:n]];
+    NSDictionary *tabs = inheritedTabs ?: (enabled && valid && !insideWeb ? navigationTabs(n, screen) : nil);
     BOOL inferred = !tabs && !insideWeb && !click && !pageCounter(label) && valid &&
         inferredLabelTarget(kind, label, [n[@"frame"][2] doubleValue],
                                                           [n[@"frame"][3] doubleValue],
@@ -314,6 +404,12 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
     scroll = scroll && enabled && valid && ![scrollRegions containsObject:region];
     if (scroll) [scrollRegions addObject:region];
     if (n[@"readOnlyClick"]) click = click && [n[@"readOnlyClick"] boolValue];
+    if (click && isAccountCancellation(label)) click = NO;
+    if (click && !label.length) {
+        for (NSDictionary *child in n[@"children"]) {
+            if (isAccountCancellation(str(child[@"label"]))) { click = NO; break; }
+        }
+    }
     if (n[@"readOnlyScroll"]) scroll = scroll && [n[@"readOnlyScroll"] boolValue];
     BOOL horizontal=scroll && ![kind isEqualToString:@"webView"] &&
         [n[@"frame"][3] doubleValue] <= 96 && [n[@"frame"][2] doubleValue] > [n[@"frame"][3] doubleValue]*3;
@@ -365,6 +461,7 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
             candidate[@"navigationTabID"] = tab[@"id"];
             candidate[@"navigationGroup"] = tab[@"group"];
             candidate[@"navigationSelected"] = @([n[@"selected"] boolValue]);
+            candidate[@"navigationNativeBottomBar"] = tab[@"nativeBottomBar"];
         }
         if (recordFamily && click && [kind isEqual:@"cell"]) candidate[@"recordFamilyToken"] = recordFamily;
         if (sheetDismiss && click && [kind isEqual:@"button"]) candidate[@"navigationSheetDismiss"] = @YES;
@@ -372,6 +469,12 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
     }
     id children = n[@"children"];
     if ([children isKindOfClass:NSArray.class]) {
+        NSArray *frame = n[@"frame"];
+        if (enabled && !insideWeb && [kind isEqual:@"other"] && !label.length && numbers(frame) && numbers(screen) &&
+            [frame[1] doubleValue] >= 20 && [frame[1] doubleValue] <= 100 &&
+            [frame[3] doubleValue] > 0 && [frame[3] doubleValue] <= 90 &&
+            [frame[2] doubleValue] >= ([screen[2] doubleValue]-[screen[0] doubleValue]) * .75) headerChildren = children;
+        NSArray *childHeader = [kind isEqual:@"other"] && !label.length ? headerChildren : nil;
         NSMutableDictionary *rowCounts = [NSMutableDictionary dictionary];
         BOOL nativeList = [@[@"table",@"collectionView"] containsObject:kind];
         if (nativeList) for (NSDictionary *child in children) {
@@ -380,8 +483,7 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
         }
         NSUInteger i = 0;
         for (NSDictionary *child in children) {
-            NSDictionary *childTab = ([child[@"kind"] isEqual:@"button"] || [child[@"kind"] isEqual:@"tab"]) ?
-                tabs[str(child[@"label"])] : nil;
+            NSDictionary *childTabs = (!inheritedTabs || [kind isEqual:@"other"]) ? tabs : nil;
             NSString *shape = nativeList ? recordRowShape(child,n) : nil;
             NSString *family = shape && [rowCounts[shape] unsignedIntegerValue]>=3 ?
                 token([NSString stringWithFormat:@"%@/%@/%@",kind,path,shape]) : nil;
@@ -397,7 +499,7 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
                     fmin(x+[f[2] doubleValue],r)>fmax(x,l) && fmin(y+[f[3] doubleValue],b)>fmax(y,t);
             }
             walk(child, [path stringByAppendingFormat:@"/%lu", (unsigned long)i++], screen, bundle, xml,
-                 structure, candidates, count, childEnabled, clickRegions, liveCounts, headerBack(child, children, screen), insideWeb || [kind isEqual:@"webView"], scrollRegions, childTab, family, sheetHeaderDismiss(child,n,screen));
+                 structure, candidates, count, childEnabled, clickRegions, liveCounts, headerBack(child, children, screen, childHeader), insideWeb || [kind isEqual:@"webView"], scrollRegions, childTabs, family, sheetHeaderDismiss(child,n,screen), childHeader);
         }
     }
     [xml appendString:@"</node>"];
@@ -513,7 +615,7 @@ static void selectedTabs(NSDictionary *node, NSArray *viewport, NSMutableSet *ta
     }
     NSMutableDictionary *liveCounts = [NSMutableDictionary dictionary];
     walk(snapshot, @"0", screen, str(bundleID), xml, structure, candidates, &count, YES,
-         [NSMutableDictionary dictionary], liveCounts, NO, NO, [NSMutableSet set], nil, nil, NO);
+         [NSMutableDictionary dictionary], liveCounts, NO, NO, [NSMutableSet set], nil, nil, NO, nil);
     for (NSUInteger i=0; i<candidates.count; i++) {
         NSMutableDictionary *candidate = [candidates[i] mutableCopy];
         candidate[@"liveMatchCount"] = liveCounts[candidate[@"liveIdentity"]] ?: @1;
@@ -550,7 +652,8 @@ static void selectedTabs(NSDictionary *node, NSArray *viewport, NSMutableSet *ta
         @"pageKey" : [NSString stringWithFormat:@"ios-source-%016llx", (unsigned long long)hash],
         @"candidates" : candidates,
         @"sheetDismissHints":sheetDismissHints,
-        @"escapeGesture" : candidates.count == 0 && containsCounter(snapshot) ? @"preview_tap" : @"edge_back",
+        @"escapeGesture" : drawerExitGesture(snapshot, screen) ?:
+            (candidates.count == 0 && containsCounter(snapshot) ? @"preview_tap" : @"edge_back"),
         @"nodeCount" : @(count)
     };
 }

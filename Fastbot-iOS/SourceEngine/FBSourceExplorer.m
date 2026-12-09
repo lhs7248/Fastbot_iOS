@@ -278,6 +278,11 @@ static BOOL FBBack(XCUIApplication *app, XCUIElement *button, NSString *gesture)
     if (!app.exists || app.state != XCUIApplicationStateRunningForeground || CGRectIsEmpty(app.frame)) return NO;
     if ([gesture isEqualToString:@"preview_tap"]) {
         [app tap];
+    } else if ([gesture isEqualToString:@"drawer_swipe_left"] || [gesture isEqualToString:@"drawer_swipe_right"]) {
+        BOOL left = [gesture isEqualToString:@"drawer_swipe_left"];
+        XCUICoordinate *start = [app coordinateWithNormalizedOffset:CGVectorMake(left ? .55 : .45, .5)];
+        XCUICoordinate *end = [app coordinateWithNormalizedOffset:CGVectorMake(left ? .04 : .96, .5)];
+        [start pressForDuration:.1 thenDragToCoordinate:end];
     } else {
         XCUICoordinate *edge = [app coordinateWithNormalizedOffset:CGVectorMake(0.01, 0.5)];
         [edge pressForDuration:0.1 thenDragToCoordinate:
@@ -371,6 +376,9 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
     NSMutableSet *modalFailureEvidencePages = [NSMutableSet set];
     NSDictionary *lastVisualSheetHint=nil, *pendingVisualSheetHint=nil;
     NSString *pendingVisualSheetPage=nil;
+    NSString *pendingAccountCancelPage=nil;
+    BOOL pendingExitFeedback=NO;
+    NSString *mainNavigationGroup=nil;
     NSUInteger visualSheetAttempts=0;
     NSTimeInterval nextVisualSheetAttempt=0;
     NSTimeInterval duration = minutes * 60;
@@ -527,6 +535,16 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                 XCUIApplicationState appState = app.state;
                 if (appState != XCUIApplicationStateRunningForeground) {
                     [graph resetContextAt:CACurrentMediaTime()];
+                    if (pendingExitFeedback) {
+                        [engine recordExecutionResult:NO];
+                        [guard clearPending];
+                        pendingExitFeedback = NO;
+                        FBAudit(audit, @{@"kind":@"exit_postcondition", @"exitType":@"navigation", @"result":@"interrupted"});
+                    }
+                    if (pendingAccountCancelPage) {
+                        FBAudit(audit, @{@"kind":@"exit_postcondition", @"exitType":@"account_cancel", @"result":@"interrupted"});
+                        pendingAccountCancelPage = nil;
+                    }
                     if (preserveProcess) {
                         stopReason = @"preserved_process_unavailable";
                         FBAudit(audit, @{@"kind": @"preserved_process_state", @"applicationState": @(appState)});
@@ -563,6 +581,33 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                 } else finalSnapshotAvailable=NO;
                 NSDictionary *page =
                     normalized ? [FBTreeAdapter pageFromSnapshot:[policy projectSnapshot:normalized] bundleID:bundle] : nil;
+                if (regionEnabled && page && remaining && !snapshotError && !policy.readOnly && !business.configured) {
+                    BOOL drawerVisible = [page[@"escapeGesture"] hasPrefix:@"drawer_swipe_"];
+                    if (!mainNavigationGroup && !inputVisible && !drawerVisible) {
+                        NSMutableSet *selectedGroups = [NSMutableSet set];
+                        for (NSDictionary *candidate in page[@"candidates"]) {
+                            if ([candidate[@"navigationNativeBottomBar"] boolValue] &&
+                                [candidate[@"navigationSelected"] boolValue] && candidate[@"navigationGroup"])
+                                [selectedGroups addObject:candidate[@"navigationGroup"]];
+                        }
+                        if (selectedGroups.count == 1) mainNavigationGroup = selectedGroups.anyObject;
+                    }
+                    NSMutableArray *scopedCandidates = [NSMutableArray array];
+                    for (NSDictionary *candidate in page[@"candidates"]) {
+                        if (candidate[@"navigationTabID"] &&
+                            (drawerVisible || ![candidate[@"navigationNativeBottomBar"] boolValue] ||
+                             ![candidate[@"navigationGroup"] isEqual:mainNavigationGroup])) {
+                            NSMutableDictionary *localControl = [candidate mutableCopy];
+                            [localControl removeObjectsForKeys:@[@"navigationTabID", @"navigationGroup", @"navigationSelected", @"navigationNativeBottomBar"]];
+                            [scopedCandidates addObject:localControl];
+                        } else {
+                            [scopedCandidates addObject:candidate];
+                        }
+                    }
+                    NSMutableDictionary *scopedPage = [page mutableCopy];
+                    scopedPage[@"candidates"] = scopedCandidates;
+                    page = scopedPage;
+                }
                 NSArray *visualHints=page[@"sheetDismissHints"];
                 NSDictionary *visualHint=visualHints.count==1 ? visualHints.firstObject : nil;
                 if (page && remaining > 0 && !snapshotError) {
@@ -579,6 +624,11 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     }
                     failures = 0;
                     NSDictionary *effect = [guard observePage:page inputVisible:inputVisible];
+                    if (pendingExitFeedback) {
+                        BOOL confirmed = [effect[@"exitOutcome"] isEqual:@"confirmed"];
+                        [engine recordExecutionResult:confirmed];
+                        pendingExitFeedback = NO;
+                    }
                     if (effect)
                         FBAudit(audit, effect);
                 }
@@ -644,7 +694,40 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     XCUIScreenshot *picture = observationImage ?: app.screenshot;
                     BOOL card = FBHasCenteredCard(picture.image.CGImage);
                     NSArray *toolbar = nil;
+                    if (pendingAccountCancelPage) {
+                        NSMutableSet *remainingCancelPaths = [NSMutableSet set];
+                        FBCollectCancellationPaths(normalized, CGRectGetHeight(viewportFrame), remainingCancelPaths);
+                        BOOL confirmed = !card && ![page[@"pageKey"] isEqual:pendingAccountCancelPage] &&
+                            !remainingCancelPaths.count && [candidates count] > 0;
+                        FBAudit(audit, @{@"kind":@"exit_postcondition", @"exitType":@"account_cancel",
+                            @"result":confirmed ? @"confirmed" : @"unconfirmed",
+                            @"sourcePage":pendingAccountCancelPage, @"pageKey":page[@"pageKey"]});
+                        pendingAccountCancelPage = nil;
+                    }
                     if (card) {
+                        NSDictionary *accountCancel = FBAccountCancelTarget(normalized, candidates);
+                        if (accountCancel) {
+                            if (CACurrentMediaTime() < deadline && obstructedSince < 0) {
+                                obstructedSince = CACurrentMediaTime();
+                                __block BOOL didTap = NO;
+                                FBPerformTargetOperation(testCase, app, ^{
+                                    XCUIElement *cancel = FBFreshSingleTarget(app, accountCancel,
+                                        MIN(deadline, CACurrentMediaTime() + 3), [NSMutableDictionary dictionary]);
+                                    if (cancel && CACurrentMediaTime() < deadline) {
+                                        [cancel tap];
+                                        didTap = YES;
+                                    }
+                                });
+                                FBAudit(audit, @{@"kind":@"modal_observation", @"reason":@"account_cancellation_dialog",
+                                    @"result":didTap ? @"cancel_dispatched" : @"cancel_unverified"});
+                                if (didTap) {
+                                    pendingAccountCancelPage = page[@"pageKey"];
+                                    [graph invalidate];
+                                    finalSnapshotAvailable = NO;
+                                    continue;
+                                }
+                            }
+                        }
                         NSTimeInterval probeDeadline = MIN(deadline, CACurrentMediaTime() + 2);
                         BOOL (^verified)(NSDictionary *) = ^BOOL(NSDictionary *candidate) {
                             if ([candidate[@"type"] unsignedIntegerValue] != XCUIElementTypeButton ||
@@ -910,6 +993,9 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                           (unsigned long)recoveries,regionalRecovery ? @"regional_escape_exhausted" : @"no_available_action");
                     [graph resetContextAt:CACurrentMediaTime()];
                     [guard clearPending];
+                    if (pendingExitFeedback) [engine recordExecutionResult:NO];
+                    pendingExitFeedback = NO;
+                    pendingAccountCancelPage = nil;
                     [business invalidatePending];finalSnapshotAvailable=NO;
                     if(!FBCheckDispatch(business,CACurrentMediaTime(),&stopReason,&runError,audit))break;
                     [app terminate];
@@ -1004,7 +1090,8 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                 if(!FBCheckDispatch(business,CACurrentMediaTime(),&stopReason,&runError,audit))break;
                 if ([act isEqualToString:@"BACK"] && !policy.readOnly) {
                     __block XCUIElement *button = nil;
-                    BOOL backResolved = FBPerformTargetOperation(testCase, app, ^{ button = FBBackButton(app); });
+                    BOOL drawer = [page[@"escapeGesture"] hasPrefix:@"drawer_swipe_"];
+                    BOOL backResolved = drawer || FBPerformTargetOperation(testCase, app, ^{ button = FBBackButton(app); });
                     navigationMethod = button ? @"native_button" : page[@"escapeGesture"];
                     __block BOOL backExecuted = NO;
                     BOOL backDispatched = backResolved && FBPerformTargetOperation(testCase, app, ^{
@@ -1117,12 +1204,21 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     @"nodeCount" : page[@"nodeCount"] ?: @0,
                     @"elapsedMs" : @((CACurrentMediaTime() - started) * 1000)
                 } mutableCopy];
+                NSString *exitPostcondition = nil;
+                BOOL drawerBack = [act isEqual:@"BACK"] && [navigationMethod hasPrefix:@"drawer_swipe_"];
+                BOOL parentBack = guard.hasObservedParent &&
+                    ([act isEqual:@"BACK"] || ([act isEqual:@"CLICK"] &&
+                     ([selectedTarget[@"recognition"] isEqual:@"inferred_header_back"] ||
+                      [selectedTarget[@"navigationHeaderDismiss"] boolValue])));
+                if (regionEligible && regionEnabled && (drawerBack || parentBack))
+                    exitPostcondition = drawerBack ? @"drawer" : @"parent";
                 if (layeredNavigation) {
                     record[@"structureToken"] = page[@"structureToken"];
                     record[@"instanceToken"] = page[@"instanceToken"];
                     if (graphDecisionReason) record[@"graphDecisionReason"] = graphDecisionReason;
                     if (planMask) record[@"plannedStep"] = graph.recommendation[@"step"];
-                    [graph record:action executed:executed reason:reason time:started planned:planMask != nil];
+                    if (exitPostcondition) [graph invalidate];
+                    else [graph record:action executed:executed reason:reason time:started planned:planMask != nil];
                 }
                 record[@"selectionInputCount"]=@(candidates.count);
                 record[@"selectionExclusionCount"]=@(exclusions.count);
@@ -1144,10 +1240,18 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
                     record[@"navigationMethod"] = navigationMethod ?: @"unavailable";
                 record[@"beforeFingerprint"] = guard.fingerprint;
                 if (![act isEqualToString:@"NOP"]) {
-                    [engine recordExecutionResult:executed];
-                    record[@"modelExecutionFeedback"] = executed ? @"executed" : @"rejected_chain_discarded";
+                    pendingExitFeedback = executed && exitPostcondition != nil;
+                    if (!pendingExitFeedback) [engine recordExecutionResult:executed];
+                    record[@"modelExecutionFeedback"] = pendingExitFeedback ? @"awaiting_exit_confirmation" :
+                        executed ? @"executed" : @"rejected_chain_discarded";
                 }
-                [guard recordAction:action executed:executed reason:reason];
+                NSMutableDictionary *guardAction = [action mutableCopy];
+                guardAction[@"elapsedSeconds"] = @([record[@"elapsedMs"] doubleValue] / 1000.0);
+                if (exitPostcondition) {
+                    guardAction[@"exitPostcondition"] = exitPostcondition;
+                    record[@"exitPostcondition"] = exitPostcondition;
+                }
+                [guard recordAction:guardAction executed:executed reason:reason];
                 record[@"stalledRejectionCount"] = @(guard.stalledRejectionCount);
                 record[@"blockedActionCount"] = @(guard.blockedCount);
                 FBAudit(audit, record);
@@ -1180,6 +1284,13 @@ static void FBAudit(NSFileHandle *file, NSDictionary *event) {
         stopReason = @"exception";
         runError = FBError([NSString stringWithFormat:@"Source explorer stopped: %@", exception.name]);
     } @finally {
+        if (pendingExitFeedback) {
+            [engine recordExecutionResult:NO];
+            FBAudit(audit, @{@"kind":@"exit_postcondition", @"exitType":@"navigation", @"result":@"unobserved"});
+        }
+        if (pendingAccountCancelPage)
+            FBAudit(audit, @{@"kind":@"exit_postcondition", @"exitType":@"account_cancel", @"result":@"unobserved",
+                @"sourcePage":pendingAccountCancelPage});
         if (graph) {
             [graph invalidate];
             [graph settleRegionAt:CACurrentMediaTime() loop:NO];

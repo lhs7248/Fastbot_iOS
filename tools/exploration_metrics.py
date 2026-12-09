@@ -107,6 +107,7 @@ def measure(directory, summary):
     graph_observations = recommendations = applied = applied_executed = 0
     decision_counts = collections.Counter()
     visual_dismissals, recovery_reasons = collections.Counter(), collections.Counter()
+    exit_outcomes = collections.Counter()
     seconds = 0
     for event in events:
         kind = event.get('kind')
@@ -139,6 +140,8 @@ def measure(directory, summary):
             sequences.append([])
         elif kind in ('visual_sheet_dismissal', 'visual_sheet_dismissal_observation'):
             visual_dismissals[event.get('result') or 'unknown'] += 1
+        elif kind == 'exit_postcondition':
+            exit_outcomes[event.get('result') or 'unknown'] += 1
         elif kind == 'frontier':
             entries.update(event.get('entries', []))
             graph_observations += 1
@@ -176,6 +179,8 @@ def measure(directory, summary):
             if event.get('structureToken'):
                 structures.add(event['structureToken'])
         elif kind == 'action_effect':
+            if event.get('exitOutcome'):
+                exit_outcomes[event['exitOutcome']] += 1
             effects += 1
             unchanged += event.get('effect') == 'no_observable_change'
     if anchor_time is not None:
@@ -203,6 +208,7 @@ def measure(directory, summary):
                 missingStructureRatio=missing/observed if observed else None, confirmedTabs=len(tabs),
                 firstEntry=first_entry, firstSwitch=first_switch, firstExit=first_exit, exitToArrival=escapes, decisions=dict(decision_counts),
                 visualSheetDismissals=dict(visual_dismissals), recoveryReasons=dict(recovery_reasons),
+                exitPostconditions=dict(exit_outcomes),
                 longestRegion=max(stays, default=None), curve=curve, graph=graph,
                 finalSnapshot=summary.get('finalSnapshotAvailable'), actionResults=results, coverage=coverage,
                 decisionEvidence=decision_evidence)

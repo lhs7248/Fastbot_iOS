@@ -10,6 +10,31 @@
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
+        NSDictionary *inner=@{@"kind":@"other",@"label":@"取消",@"frame":@[@50,@420,@140,@44],@"nativePath":@[@1,@0,@0]};
+        NSDictionary *outside=@{@"kind":@"button",@"label":@"取消",@"frame":@[@50,@70,@140,@44],@"nativePath":@[@0]};
+        NSDictionary *danger=@{@"kind":@"other",@"label":@"去注销",@"frame":@[@190,@420,@140,@44],@"nativePath":@[@1,@1,@0]};
+        NSDictionary *dialog=@{@"kind":@"other",@"frame":@[@50,@300,@280,@170],@"children":@[
+            @{@"kind":@"other",@"children":@[inner]},@{@"kind":@"other",@"children":@[danger]}]};
+        NSDictionary *tree=@{@"frame":@[@0,@0,@390,@844],@"children":@[outside,dialog]};
+        NSDictionary *innerCandidate=@{@"clickable":@YES,@"nativePath":inner[@"nativePath"]};
+        NSDictionary *outsideCandidate=@{@"clickable":@YES,@"nativePath":outside[@"nativePath"]};
+        NSCAssert(FBAccountCancelTarget(tree,@[outsideCandidate,innerCandidate])==innerCandidate,@"only cancel inside the wrapped dialog can be selected");
+        NSCAssert(!FBAccountCancelTarget(tree,@[outsideCandidate]),@"outside cancel cannot substitute for a missing dialog target");
+        NSString *cancelReplay = NSProcessInfo.processInfo.environment[@"FASTBOT_ACCOUNT_CANCEL_REPLAY"];
+        if (cancelReplay.length) {
+            NSData *data = [NSData dataWithContentsOfFile:cancelReplay];
+            NSDictionary *archive = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+            NSDictionary *snapshot = archive[@"snapshot"];
+            NSCAssert(snapshot, @"archived cancellation dialog is available");
+            NSArray *actions = [FBTreeAdapter pageFromSnapshot:snapshot bundleID:@"replay"][@"candidates"];
+            NSDictionary *target = FBAccountCancelTarget(snapshot, actions);
+            NSCAssert([target[@"label"] isEqual:@"取消"], @"archived cancellation dialog resolves its actual cancel control");
+            for (NSDictionary *action in actions) {
+                NSCAssert(![action[@"label"] isEqual:@"去注销"] || ![action[@"clickable"] boolValue],
+                    @"archived destructive control is excluded from clicks");
+            }
+            NSLog(@"Archived account cancellation dialog replay passed");
+        }
         NSCAssert(FBDensityEvidenceBucket(199)==0, @"normal page uses normal evidence budget");
         NSCAssert(FBDensityEvidenceBucket(200)==1 && FBDensityEvidenceBucket(499)==1, @"medium dense page bucket");
         NSCAssert(FBDensityEvidenceBucket(500)==2 && FBDensityEvidenceBucket(800)==2, @"one separate high density bucket");

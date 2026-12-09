@@ -3,6 +3,14 @@
 static void check(BOOL condition, NSString *message) { if (!condition) { NSLog(@"FAIL: %@",message); exit(1); } }
 static NSDictionary *node(NSString *kind, NSArray *frame, NSDictionary *extra) { NSMutableDictionary *n=[@{@"kind":kind,@"type":@1,@"frame":frame,@"enabled":@YES} mutableCopy]; [n addEntriesFromDictionary:extra?:@{}]; return n; }
 int main(void) { @autoreleasepool {
+ NSDictionary *cancellation=[FBTreeAdapter pageFromSnapshot:node(@"other",@[@0,@0,@390,@844],@{@"children":@[
+     node(@"button",@[@20,@100,@120,@44],@{@"label":@"去注销"}),
+     node(@"button",@[@20,@160,@120,@44],@{@"label":@"注销实名"}),
+     node(@"button",@[@20,@220,@120,@44],@{@"label":@"Delete account"}),
+     node(@"button",@[@20,@280,@120,@44],@{@"label":@"取消注销"})]}) bundleID:@"app"];
+ NSArray *cancellationCandidates=cancellation[@"candidates"];
+ check(cancellationCandidates.count==1 && [cancellationCandidates[0][@"label"] isEqual:@"取消注销"],
+       @"account cancellation controls are excluded while the safe cancel remains selectable");
  for (NSString *label in @[@"Processing assets...", @"加载中…", @"Loading 45%", @"请稍候"]) {
      NSDictionary *status = node(@"staticText", @[@0,@100,@150,@44], @{@"label":label});
      check(![[FBTreeAdapter pageFromSnapshot:status bundleID:@"sample"][@"candidates"] count], @"progress excluded");
@@ -94,6 +102,38 @@ int main(void) { @autoreleasepool {
  NSDictionary *hp=[FBTreeAdapter pageFromSnapshot:node(@"other",@[@0,@0,@390,@844],@{@"children":@[header]}) bundleID:@"app"];
  NSDictionary *back=[FBTreeAdapter targetForAction:@{@"act":@"CLICK",@"pos":@[@0,@47,@40,@87]} candidates:hp[@"candidates"]];
  check([back[@"recognition"] isEqual:@"inferred_header_back"],@"unlabeled header back area is recognized from native sibling title");
+ NSDictionary *wrappedHeader=node(@"other",@[@0,@47,@390,@40],@{@"children":@[
+     node(@"other",@[@0,@47,@44,@40],@{@"children":@[node(@"other",@[@0,@47,@40,@40],nil)]}),
+     node(@"other",@[@160,@50,@70,@30],@{@"children":@[node(@"staticText",@[@162,@55,@66,@23],@{@"label":@"Title"})]})]});
+ NSDictionary *wrappedPage=[FBTreeAdapter pageFromSnapshot:node(@"other",@[@0,@0,@390,@844],@{@"children":@[wrappedHeader]}) bundleID:@"app"];
+ check([[FBTreeAdapter targetForAction:@{@"act":@"CLICK",@"pos":@[@0,@47,@40,@87]} candidates:wrappedPage[@"candidates"]][@"recognition"] isEqual:@"inferred_header_back"],@"return and title can be in separate header wrappers");
+ NSDictionary *segments=node(@"other",@[@0,@0,@440,@956],@{@"children":@[
+     node(@"other",@[@0,@62,@44,@44],nil),
+     node(@"other",@[@135,@69,@71,@30],@{@"label":@"Pending"}),
+     node(@"other",@[@251,@69,@54,@30],@{@"label":@"Done"})]});
+ NSDictionary *segmentedPage=[FBTreeAdapter pageFromSnapshot:segments bundleID:@"app"];
+ check([[FBTreeAdapter targetForAction:@{@"act":@"CLICK",@"pos":@[@0,@62,@44,@106]} candidates:segmentedPage[@"candidates"]][@"recognition"] isEqual:@"inferred_header_back"],@"segmented header exposes return target");
+ NSDictionary *drawer=node(@"other",@[@0,@0,@440,@956],@{@"children":@[
+     node(@"other",@[@0,@0,@440,@956],nil),
+     node(@"other",@[@0,@0,@382,@956],@{@"children":@[
+         node(@"button",@[@20,@80,@80,@44],@{@"label":@"Profile"}),
+         node(@"button",@[@20,@790,@80,@44],@{@"label":@"Settings"})]})]});
+ check([[FBTreeAdapter pageFromSnapshot:drawer bundleID:@"app"][@"escapeGesture"] isEqual:@"drawer_swipe_left"],@"drawer uses outward panel swipe");
+ check([[FBTreeAdapter pageFromSnapshot:segments bundleID:@"app"][@"escapeGesture"] isEqual:@"edge_back"],@"ordinary segmented page is not a drawer");
+ NSString *exitReplay=NSProcessInfo.processInfo.environment[@"FASTBOT_EXIT_REPLAY_DIR"];
+ if (exitReplay.length) {
+     NSArray *files=@[@"observed-exit-failure-ios-source-42b4a1f0f27e433a.json",
+                      @"observed-exit-failure-ios-source-cb68e5178bfea64c.json"];
+     NSMutableArray *pages=[NSMutableArray array];
+     for (NSString *file in files) {
+         NSData *data=[NSData dataWithContentsOfFile:[exitReplay stringByAppendingPathComponent:file]];
+         NSDictionary *saved=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+         check(saved[@"snapshot"]!=nil,@"archived exit snapshot is available");
+         [pages addObject:[FBTreeAdapter pageFromSnapshot:saved[@"snapshot"] bundleID:@"app"]];
+     }
+     check([[FBTreeAdapter targetForAction:@{@"act":@"CLICK",@"pos":@[@0,@62,@44,@106]} candidates:pages[0][@"candidates"]][@"recognition"] isEqual:@"inferred_header_back"],@"archived approval page recovers its back control");
+     check([pages[1][@"escapeGesture"] isEqual:@"drawer_swipe_left"],@"archived drawer selects the outward swipe");
+ }
  NSDictionary *editor=[FBTreeAdapter pageFromSnapshot:node(@"other",@[@0,@0,@390,@844],@{@"children":@[
      node(@"button",@[@17,@87,@51,@19],@{@"label":@"关闭页面编辑"}),
      node(@"staticText",@[@155,@87,@80,@19],@{@"label":@"编辑页面"}),

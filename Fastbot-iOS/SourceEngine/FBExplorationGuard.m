@@ -99,6 +99,9 @@ static NSString *operationKey(NSDictionary *a) {
 @property(nonatomic) BOOL protectingArrival;
 @property(nonatomic, strong) NSMutableDictionary *branchCooldowns;
 @property(nonatomic) NSTimeInterval exitStarted;
+@property(nonatomic) NSTimeInterval recentActionSeconds;
+@property(nonatomic, copy) NSString *currentEscapeGesture;
+@property(nonatomic) BOOL exitLayerAdvanced;
 @property(nonatomic) NSTimeInterval nextExitRetry;
 @property(nonatomic) NSTimeInterval lastKeyboardExitAt;
 @property(nonatomic,copy) NSString *lastKeyboardExitScene;
@@ -174,14 +177,19 @@ static NSString *operationKey(NSDictionary *a) {
         return nil;
     NSDictionary *a = pending[@"action"];
     NSString *before = pending[@"before"], *pair = [self keyFor:a fingerprint:before];
-    BOOL changed = ![before isEqual:self.fingerprint];
+    BOOL observedChange = ![before isEqual:self.fingerprint];
+    NSString *exitOutcome = normalized[@"exitOutcome"];
+    BOOL changed = exitOutcome ? [exitOutcome isEqual:@"confirmed"] : observedChange;
+    BOOL intermediate = [exitOutcome isEqual:@"intermediate_layer"];
     NSString *semantic=pending[@"semantic"];
-    if(semantic.length){
+    if(semantic.length && !intermediate){
         if(changed)[self.semanticNoEffects removeObjectForKey:semantic];
         else self.semanticNoEffects[semantic]=@([self.semanticNoEffects[semantic] unsignedIntegerValue]+1);
     }
     BOOL block = NO;
-    if (changed) {
+    if (intermediate) {
+        self.regionalNoEffectStreak = 0;
+    } else if (changed) {
         self.regionalNoEffectStreak=0;
         [self.noEffects removeObjectForKey:pair];
         self.progressCount++;
@@ -200,14 +208,19 @@ static NSString *operationKey(NSDictionary *a) {
     }
     if (block)
         [self block:a fingerprint:before];
-    return @{
+    NSMutableDictionary *effect = [@{
         @"kind" : @"action_effect",
         @"act" : a[@"act"],
-        @"effect" : changed ? @"changed" : @"no_observable_change",
+        @"effect" : changed ? @"changed" : intermediate ? @"intermediate_layer" : @"no_observable_change",
         @"blocked" : @(self.blocked[before][operationKey(a)] != nil),
         @"beforeFingerprint" : before,
         @"afterFingerprint" : self.fingerprint
-    };
+    } mutableCopy];
+    if (exitOutcome) {
+        effect[@"exitOutcome"] = exitOutcome;
+        effect[@"observedChange"] = @(observedChange);
+    }
+    return effect;
 }
 - (NSDictionary *)observePage:(NSDictionary *)page inputVisible:(BOOL)inputVisible {
     NSMutableArray *nodes=[NSMutableArray array];
@@ -231,8 +244,43 @@ static NSString *operationKey(NSDictionary *a) {
         }];
         context=[NSString stringWithFormat:@"%@/%@",activity,[viewports sortedArrayUsingSelector:@selector(compare:)]];
     }
-    NSDictionary *effect=[self observeSnapshot:@{@"kind":@"model_context",@"identifier":context,
-        @"inputVisible":@(inputVisible),@"children":nodes}];
+    NSMutableDictionary *modelContext=[@{@"kind":@"model_context",@"identifier":context,
+        @"inputVisible":@(inputVisible),@"children":nodes} mutableCopy];
+    NSString *exitKind = self.pending[@"exitPostcondition"];
+    if (exitKind.length) {
+        NSDictionary *expected = self.pending[@"expectedParent"];
+        BOOL changedPage = ![s(page[@"pageKey"]) isEqual:self.pending[@"sourcePage"]];
+        BOOL arrived = changedPage && !inputVisible && expected &&
+            [expected[@"pageKey"] isEqual:page[@"pageKey"]] && [expected[@"activity"] isEqual:activity];
+        if ([exitKind isEqual:@"drawer"]) {
+            NSString *expectedTab = self.pending[@"expectedTab"];
+            NSUInteger selected = 0;
+            BOOL sameTab = NO;
+            for (NSDictionary *candidate in page[@"candidates"]) {
+                if (![candidate[@"navigationSelected"] boolValue] || !candidate[@"navigationTabID"]) continue;
+                selected++;
+                sameTab |= [candidate[@"navigationTabID"] isEqual:expectedTab];
+            }
+            arrived = changedPage && !inputVisible && ![page[@"escapeGesture"] hasPrefix:@"drawer_swipe_"] &&
+                (arrived || (selected == 1 && sameTab));
+        }
+        BOOL intermediate = NO;
+        if (!arrived && changedPage && !inputVisible && [exitKind isEqual:@"parent"]) {
+            for (NSDictionary *ancestor in self.parentRoutes) {
+                if ([ancestor[@"pageKey"] isEqual:page[@"pageKey"]] && [ancestor[@"activity"] isEqual:activity]) {
+                    intermediate = YES;
+                    break;
+                }
+            }
+            if ([self.pending[@"sourceGesture"] isEqual:@"preview_tap"] &&
+                ![page[@"escapeGesture"] isEqual:@"preview_tap"]) intermediate = YES;
+        }
+        modelContext[@"exitOutcome"] = arrived ? @"confirmed" :
+            intermediate ? @"intermediate_layer" : changedPage ? @"unexpected_or_unconfirmed" : @"no_arrival";
+        if (intermediate) self.exitLayerAdvanced = YES;
+    }
+    NSDictionary *effect=[self observeSnapshot:modelContext];
+    self.currentEscapeGesture = s(page[@"escapeGesture"]);
     self.scrollContinuation=(sameActivity && [last[@"act"] hasPrefix:@"SCROLL_"] &&
         [effect[@"effect"] isEqual:@"changed"]) ? last : nil;
     NSString *previousPageKey = self.currentPageKey;
@@ -279,7 +327,7 @@ static NSString *operationKey(NSDictionary *a) {
     } else if (parent && [activity isEqual:parent[@"activity"]] &&
                ([self.currentPageKey isEqual:parent[@"pageKey"]] || [self.fingerprint isEqual:parent[@"fingerprint"]] || ![activity isEqual:previousActivity])) {
         [self.deferredEntries removeObjectForKey:previousPageKey];
-        if (parent == self.awaitingParent) {
+        if (parent == self.awaitingParent && (!exitKind || [effect[@"exitOutcome"] isEqual:@"confirmed"])) {
             NSMutableArray *entries = self.deferredEntries[self.currentPageKey];
             if (!entries) self.deferredEntries[self.currentPageKey] = entries = [NSMutableArray array];
             if (![entries containsObject:parent[@"entry"]]) [entries addObject:parent[@"entry"]];
@@ -514,9 +562,15 @@ static NSString *sceneKey(NSDictionary *page) {
     self.nextExitRetry = 0;
     self.lastKeyboardExitScene = nil;
 }
+- (NSTimeInterval)regionalExplorationLimit {
+    NSTimeInterval step = MAX(4, self.recentActionSeconds + 1);
+    NSTimeInterval reserve = 6 + (MIN(self.parentRoutes.count, 8) + 1) * step;
+    return MAX(45, MIN(75, 90 - reserve));
+}
+
 - (BOOL)regionNeedsExitAtTime:(NSTimeInterval)now {
     return self.regionScenes && now >= self.nextExitRetry &&
-        (self.leavingRegion || now-self.regionStart >= 75 ||
+        (self.leavingRegion || self.exitLayerAdvanced || now-self.regionStart >= [self regionalExplorationLimit] ||
          (now-self.regionStart >= 45 && now-self.lastNovelty >= 15) ||
          (now-self.lastNovelty >= 15 && [self repeatingScenes]) ||
          (now-self.lastNovelty >= 5 && self.regionalNoEffectStreak >= 4));
@@ -629,15 +683,19 @@ static NSString *sceneKey(NSDictionary *page) {
     // rejected, interrupted, or successful navigation actions in this streak.
     BOOL cycle = (stale >= 15 && [self repeatingScenes]) ||
         (stale >= 5 && self.regionalNoEffectStreak >= 4);
-    if (!self.leavingRegion && now >= self.nextExitRetry && (cycle || age >= 75 || (age >= 45 && stale >= 15))) {
+    BOOL advanced = self.exitLayerAdvanced;
+    self.exitLayerAdvanced = NO;
+    if (!self.leavingRegion && now >= self.nextExitRetry &&
+        (advanced || cycle || age >= [self regionalExplorationLimit] || (age >= 45 && stale >= 15))) {
         self.leavingRegion = YES;
         self.exitStarted = now;
         self.exitSources = [NSMutableSet set];
-        self.regionDecision = cycle ? @"cycle" : @"region_budget";
+        self.regionDecision = advanced ? @"intermediate_ascend" : cycle ? @"cycle" : @"region_budget";
         self.coolingEntry = self.rootEntry;
         self.cooldownUntil = now + 90;
         if (self.rootEntry.length) self.branchCooldowns[self.rootEntry] = @(self.cooldownUntil);
     }
+    if (advanced && self.leavingRegion && age < 85) self.exitStarted = now;
     if (!self.leavingRegion) return nil;
     if (self.rootVisible) {
         [self.parentRoutes removeAllObjects];
@@ -830,6 +888,11 @@ static NSString *sceneKey(NSDictionary *page) {
     return ++self.exhaustionChecks >= 3 && time - self.exhaustionStarted >= 2;
 }
 - (void)recordAction:(NSDictionary *)action executed:(BOOL)executed reason:(NSString *)reason {
+    double elapsed = [action[@"elapsedSeconds"] doubleValue];
+    if (isfinite(elapsed) && elapsed > 0 && ![action[@"act"] isEqual:@"NOP"]) {
+        elapsed = MIN(elapsed, 20);
+        self.recentActionSeconds = self.recentActionSeconds > 0 ? .75 * self.recentActionSeconds + .25 * elapsed : elapsed;
+    }
     if (!executed || self.pending) self.regionalNoEffectStreak=0;
     self.pending = nil;
     self.actionExecuted = executed;
@@ -858,7 +921,16 @@ static NSString *sceneKey(NSDictionary *page) {
     NSString *pair = [self keyFor:a fingerprint:self.fingerprint];
     if (executed) {
         [self.transientRejections removeObjectForKey:pair];
-        self.pending = @{@"action" : a, @"before" : self.fingerprint, @"semantic":[self semanticOperation:a candidates:self.currentCandidates] ?: @""};
+        NSMutableDictionary *pending = [@{@"action" : a, @"before" : self.fingerprint,
+            @"semantic":[self semanticOperation:a candidates:self.currentCandidates] ?: @""} mutableCopy];
+        if (action[@"exitPostcondition"]) {
+            pending[@"exitPostcondition"] = action[@"exitPostcondition"];
+            pending[@"sourcePage"] = self.currentPageKey ?: @"";
+            pending[@"expectedParent"] = self.parentRoutes.lastObject;
+            pending[@"expectedTab"] = self.selectedNavigationTab;
+            pending[@"sourceGesture"] = self.currentEscapeGesture ?: @"";
+        }
+        self.pending = pending;
     } else {
         // A rejected unblocked operation spends a finite attempt or removes a
         // candidate. Only repeated blocked/unsupported selections are a stall.
@@ -967,6 +1039,7 @@ static NSString *sceneKey(NSDictionary *page) {
     return reopened;
 }
 - (void)clearPending {
+    self.exitLayerAdvanced = NO;
     self.pendingTab = nil;
     self.protectingArrival = NO;
     self.regionScenes = nil;
