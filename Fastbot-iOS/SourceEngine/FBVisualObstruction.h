@@ -58,7 +58,7 @@ static inline NSDictionary *FBAccountCancelTarget(NSDictionary *tree, NSArray *c
 
 // A screenshot alone never supplies an action. This verifies the glyph only
 // inside an independently qualified, fresh accessibility sheet-header hint.
-static inline BOOL FBHasVisualCloseGlyph(CGImageRef image, CGRect screen, NSArray *bounds) {
+static inline BOOL FBReadGlyphPixels(CGImageRef image, CGRect screen, NSArray *bounds, unsigned char pixels[25][25]) {
     if(!image || CGRectIsEmpty(screen) || bounds.count!=4) return NO;
     double x=[bounds[0] doubleValue],y=[bounds[1] doubleValue],w=[bounds[2] doubleValue]-x,h=[bounds[3] doubleValue]-y;
     if(w<12||w>36||h<12||h>36||fabs(w-h)>8||!CGRectContainsRect(screen,CGRectMake(x,y,w,h)))return NO;
@@ -67,17 +67,61 @@ static inline BOOL FBHasVisualCloseGlyph(CGImageRef image, CGRect screen, NSArra
     CGImageRef crop=CGImageCreateWithImageInRect(image,CGRectMake((x-CGRectGetMinX(screen))*sx,(y-CGRectGetMinY(screen))*sy,w*sx,h*sy));
     if(!crop)return NO;
     enum { n=25 };
-    unsigned char pixels[n][n]={}; unsigned int histogram[256]={};
     CGColorSpaceRef gray=CGColorSpaceCreateDeviceGray();
     CGContextRef context=CGBitmapContextCreate(pixels,n,n,8,n,gray,(CGBitmapInfo)kCGImageAlphaNone);
     CGColorSpaceRelease(gray);
     if(!context){CGImageRelease(crop);return NO;}
     CGContextDrawImage(context,CGRectMake(0,0,n,n),crop);
     CGContextRelease(context);CGImageRelease(crop);
+    return YES;
+}
+
+static inline BOOL FBHasVisualBackChevron(CGImageRef image, CGRect screen, NSArray *bounds) {
+    enum { n=25 };
+    unsigned char pixels[n][n]={};
+    if (!FBReadGlyphPixels(image,screen,bounds,pixels)) return NO;
+    int left[n];
+    for (int y=0;y<n;y++) {
+        left[y]=n;
+        int background=MAX(pixels[y][0],pixels[y][n-1]);
+        for(int x=1;x<n-1;x++) {
+            if (background-pixels[y][x]>=65) {left[y]=x;break;}
+        }
+    }
+    for (int tip=10;tip<=14;tip++) {
+        if(left[tip]>=13)continue;
+        int upper=0,lower=0;
+        for(int offset=3;offset<=8;offset++) {
+            int a=left[tip-offset],b=left[tip+offset];
+            upper += a<n && a-left[tip]>=offset-2 && a-left[tip]<=offset*2+3;
+            lower += b<n && b-left[tip]>=offset-2 && b-left[tip]<=offset*2+3;
+        }
+        if(upper>=4 && lower>=4)return YES;
+    }
+    return NO;
+}
+
+static inline BOOL FBVisualBackTapPoint(CGImageRef image, CGRect screen, NSDictionary *hint, CGPoint *point) {
+    NSArray *glyph = hint[@"backChevronBounds"], *button = hint[@"originalBounds"];
+    if (glyph.count != 4 || button.count != 4 || !point) return NO;
+    double x = [glyph[0] doubleValue], y = [glyph[1] doubleValue];
+    CGRect crop = CGRectMake(x, y, [glyph[2] doubleValue]-x, [glyph[3] doubleValue]-y);
+    double left = [button[0] doubleValue], top = [button[1] doubleValue];
+    CGRect control = CGRectMake(left, top, [button[2] doubleValue]-left, [button[3] doubleValue]-top);
+    if (!CGRectContainsRect(control, crop) || !FBHasVisualBackChevron(image, screen, glyph)) return NO;
+    *point = CGPointMake((CGRectGetMidX(crop)-CGRectGetMinX(screen))/CGRectGetWidth(screen),
+                         (CGRectGetMidY(crop)-CGRectGetMinY(screen))/CGRectGetHeight(screen));
+    return YES;
+}
+
+static inline BOOL FBHasVisualCloseGlyph(CGImageRef image, CGRect screen, NSArray *bounds) {
+    enum { n=25 };
+    unsigned char pixels[n][n]={}; unsigned int histogram[256]={};
+    if (!FBReadGlyphPixels(image,screen,bounds,pixels)) return NO;
     for(int i=0;i<n;i++)for(int j=0;j<n;j++)++histogram[pixels[i][j]];
     unsigned int sum=0;int background=255;
     for(int i=0;i<256;i++){sum+=histogram[i];if(sum>=n*n/2){background=i;break;}}
-    int first=0,second=0,off=0,offTotal=0;
+    int first=0,second=0,off=0,offTotal=0,compact=0;
     for(int i=3;i<n-3;i++) {
         BOOL a=NO,b=NO;
         for(int delta=-2;delta<=2;delta++) {
@@ -85,12 +129,16 @@ static inline BOOL FBHasVisualCloseGlyph(CGImageRef image, CGRect screen, NSArra
             b |= abs((int)pixels[i][n-1-i+delta]-background)>=45;
         }
         first+=a;second+=b;
+        if(i>=6 && i<=18 && a && b) ++compact;
     }
     for(int i=1;i<n-1;i++)for(int j=1;j<n-1;j++) {
         if(abs(i-j)<=3||abs(i+j-(n-1))<=3)continue;
         ++offTotal;off+=abs((int)pixels[i][j]-background)>=45;
     }
-    return first>=15 && second>=15 && offTotal>0 && off*100<=18*offTotal;
+    // A padded control may have a smaller centered glyph. Both arms
+    // must be present on every central row, with a clean margin.
+    return offTotal>0 && ((first>=15 && second>=15 && off*100<=18*offTotal) ||
+            (compact==13 && off*100<=3*offTotal));
 }
 
 // A visual hint, used only to pause and collect evidence: a broad bright card
@@ -180,7 +228,7 @@ static inline NSDictionary *FBCenteredDismissalForExit(NSArray *candidates, CGRe
         if (a == b) continue;
         NSString *label = a[@"label"], *other = b[@"label"];
         if (!label.length || !other.length) continue;
-        BOOL cancellation = [@[@"取消",@"关闭",@"Cancel",@"Close",@"Not Now"] containsObject:label];
+        BOOL cancellation = [@[@"取消",@"关闭",@"稍后",@"稍后再读",@"稍后再说",@"Cancel",@"Close",@"Not Now",@"Later",@"Read Later"] containsObject:label];
         BOOL remain = ([label hasPrefix:@"继续"] && [other hasPrefix:@"退出"]) ||
             ([label.lowercaseString hasPrefix:@"continue"] && [other.lowercaseString hasPrefix:@"exit"]);
         if (!cancellation && !remain) continue;

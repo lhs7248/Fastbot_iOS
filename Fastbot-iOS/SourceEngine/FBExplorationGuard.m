@@ -83,7 +83,7 @@ static NSString *operationKey(NSDictionary *a) {
 }
 @interface FBExplorationGuard ()
 @property(nonatomic, copy, readwrite) NSString *fingerprint;
-@property(nonatomic, readwrite) NSUInteger noEffectCount, progressCount, blockedCount, stalledRejectionCount;
+@property(nonatomic, readwrite) NSUInteger noEffectCount, progressCount, observedActionCount, blockedCount, stalledRejectionCount;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSMutableDictionary *> *blocked;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *noEffects, *transitions;
 @property(nonatomic, strong) NSMutableSet<NSString *> *permanentBlocks, *effectiveRoutes;
@@ -107,16 +107,23 @@ static NSString *operationKey(NSDictionary *a) {
 @property(nonatomic,copy) NSString *lastKeyboardExitScene;
 @property(nonatomic, strong) NSMutableSet *exitSources;
 @property(nonatomic) BOOL leavingRegion, rootVisible, actionExecuted;
-@property(nonatomic) NSUInteger regionalNoEffectStreak;
+@property(nonatomic) NSUInteger regionalNoEffectStreak, deferredRetryCount;
 @property(nonatomic) NSUInteger regionalExitFailures;
 @property(nonatomic, strong) NSMutableSet *regionScenes;
 @property(nonatomic, strong) NSMutableArray *sceneHistory;
 @property(nonatomic, strong) NSMutableArray<NSDictionary *> *parentRoutes;
+@property(nonatomic, strong) NSMutableSet<NSString *> *recoveryTransitions;
+@property(nonatomic) NSUInteger recoveryFailures, novelArrivalsAfterRecovery;
+@property(nonatomic) NSTimeInterval lastRecoveryAt, lastRouteAt;
+@property(nonatomic, strong) NSMutableArray<NSNumber *> *routeTimes;
+@property(nonatomic, strong) NSMutableArray<NSString *> *routeScenes;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray *> *deferredEntries;
 @property(nonatomic, copy) NSString *currentPageKey;
 @property(nonatomic) BOOL selectingExhaustedExit;
 @property(nonatomic, strong) NSDictionary *awaitingParent;
 @property(nonatomic) NSArray *currentCandidates;
+@property(nonatomic) NSMutableSet *coveredLocations;
+@property(nonatomic,copy) NSString *coveredRole;
 @property(nonatomic, strong) NSDictionary *candidateBoundsIndex;
 @property(nonatomic) NSMutableDictionary *semanticAttempts, *semanticNoEffects;
 @property(nonatomic, copy) NSString *exhaustionFingerprint;
@@ -166,7 +173,9 @@ static NSString *operationKey(NSDictionary *a) {
 - (NSDictionary *)observeSnapshot:(NSDictionary *)normalized {
     NSMutableString *tree = [NSMutableString string];
     appendTree(normalized, tree);
-    self.fingerprint = digest(tree);
+    NSString *fingerprint=digest(tree);
+    if (![fingerprint isEqual:self.fingerprint]) self.coveredLocations=nil;
+    self.fingerprint = fingerprint;
     if (![self.seenFingerprints containsObject:self.fingerprint]) {
         [self.seenFingerprints addObject:self.fingerprint];
         self.discoveriesSincePass++;
@@ -175,9 +184,12 @@ static NSString *operationKey(NSDictionary *a) {
     self.pending = nil;
     if (!pending)
         return nil;
+    ++self.observedActionCount;
     NSDictionary *a = pending[@"action"];
     NSString *before = pending[@"before"], *pair = [self keyFor:a fingerprint:before];
     BOOL observedChange = ![before isEqual:self.fingerprint];
+    if ([normalized[@"localScrollUnchanged"] boolValue] && [a[@"act"] hasPrefix:@"SCROLL_"])
+        observedChange = NO;
     NSString *exitOutcome = normalized[@"exitOutcome"];
     BOOL changed = exitOutcome ? [exitOutcome isEqual:@"confirmed"] : observedChange;
     BOOL intermediate = [exitOutcome isEqual:@"intermediate_layer"];
@@ -230,6 +242,7 @@ static NSString *operationKey(NSDictionary *a) {
         BOOL click=[c[@"clickable"] boolValue];
         [nodes addObject:@{@"kind":click?@"button":@"scrollView",
             @"identifier":s(c[@"identifier"]), @"label":click?s(c[@"label"]):@"",
+            @"selected":c[@"selected"] ?: @NO,
             @"frame":@[b[0],b[1],@([b[2] doubleValue]-[b[0] doubleValue]),@([b[3] doubleValue]-[b[1] doubleValue])]}];
     }
     NSDictionary *last=self.pending[@"action"];
@@ -245,7 +258,7 @@ static NSString *operationKey(NSDictionary *a) {
         context=[NSString stringWithFormat:@"%@/%@",activity,[viewports sortedArrayUsingSelector:@selector(compare:)]];
     }
     NSMutableDictionary *modelContext=[@{@"kind":@"model_context",@"identifier":context,
-        @"inputVisible":@(inputVisible),@"children":nodes} mutableCopy];
+        @"inputVisible":@(inputVisible),@"children":nodes,@"localScrollUnchanged":page[@"localScrollUnchanged"] ?: @NO} mutableCopy];
     NSString *exitKind = self.pending[@"exitPostcondition"];
     if (exitKind.length) {
         NSDictionary *expected = self.pending[@"expectedParent"];
@@ -276,10 +289,26 @@ static NSString *operationKey(NSDictionary *a) {
                 ![page[@"escapeGesture"] isEqual:@"preview_tap"]) intermediate = YES;
         }
         modelContext[@"exitOutcome"] = arrived ? @"confirmed" :
-            intermediate ? @"intermediate_layer" : changedPage ? @"unexpected_or_unconfirmed" : @"no_arrival";
+            intermediate ? @"intermediate_layer" : !changedPage ? @"no_arrival" :
+            (!expected && [exitKind isEqual:@"parent"]) ? @"parent_unverified" : @"unexpected_or_unconfirmed";
         if (intermediate) self.exitLayerAdvanced = YES;
     }
+    BOOL enteredEmpty=self.adaptiveEnabled && !inputVisible && !nodes.count &&
+        self.currentCandidates.count && [last[@"act"] isEqual:@"CLICK"] && !exitKind.length;
     NSDictionary *effect=[self observeSnapshot:modelContext];
+    if (enteredEmpty) {
+        // A new visit through a forward click gets a fresh bounded back attempt.
+        // Never replenish on a no-op swipe or a loading frame alone.
+        NSDictionary *back=@{@"act":@"BACK"};
+        NSString *key=[self keyFor:back fingerprint:self.fingerprint];
+        if (self.blocked[self.fingerprint][operationKey(back)]) {
+            [self.blocked[self.fingerprint] removeObjectForKey:operationKey(back)];
+            if (self.blockedCount) --self.blockedCount;
+        }
+        [self.permanentBlocks removeObject:key];
+        [self.noEffects removeObjectForKey:key];
+        [self.transientRejections removeObjectForKey:key];
+    }
     self.currentEscapeGesture = s(page[@"escapeGesture"]);
     self.scrollContinuation=(sameActivity && [last[@"act"] hasPrefix:@"SCROLL_"] &&
         [effect[@"effect"] isEqual:@"changed"]) ? last : nil;
@@ -450,7 +479,10 @@ static NSString *operationKey(NSDictionary *a) {
     return [self tabExclusions:candidates exhausted:NO];
 }
 - (NSArray *)tabExclusions:(NSArray *)candidates exhausted:(BOOL)exhausted {
-    const NSUInteger regionActionBudget = 12;
+    NSUInteger regionActionBudget = 12;
+    if (self.adaptiveEnabled && self.rootVisible) {
+        regionActionBudget = self.regionalNoEffectStreak>=2 ? 2 : 6;
+    }
     if (!self.selectedNavigationTab || (!exhausted && self.navigationActions < regionActionBudget)) return nil;
 
     NSDictionary *selected = nil;
@@ -458,6 +490,21 @@ static NSString *operationKey(NSDictionary *a) {
         if (![candidate[@"navigationSelected"] boolValue]) continue;
         if (selected) return nil;
         selected = candidate;
+    }
+    if (!selected && exhausted && self.adaptiveEnabled) {
+        NSUInteger count=0;
+        NSString *group=nil;
+        for (NSDictionary *c in candidates) {
+            if ([self navigationCandidate:c]) return nil;
+            if (!c[@"navigationTabID"]) continue;
+            if (![c[@"navigationNativeBottomBar"] boolValue] || ![c[@"navigationGroup"] length] ||
+                (group && ![group isEqual:c[@"navigationGroup"]])) return nil;
+            group=c[@"navigationGroup"];
+            ++count;
+            // Exclude the previous selection from the probe, never count it as an arrival.
+            if ([c[@"navigationTabID"] isEqual:self.selectedNavigationTab]) selected=c;
+        }
+        if (count<3) return nil;
     }
     NSString *selectedID = selected[@"navigationTabID"];
     if (![selectedID isEqual:self.selectedNavigationTab]) return nil;
@@ -541,7 +588,7 @@ static NSString *sceneKey(NSDictionary *page) {
     // Repeated data instances may collapse to a single semantic scene.
     if (n >= 6 && [NSSet setWithArray:[self.sceneHistory subarrayWithRange:NSMakeRange(n - 6, 6)]].count == 1)
         return YES;
-    for (NSUInteger period = 2; period <= 4 && n >= 3 * period; ++period) {
+    for (NSUInteger period = 2; period <= (self.adaptiveEnabled ? 16 : 4) && n >= 3 * period; ++period) {
         BOOL repeats = YES;
         for (NSUInteger i = n - 2 * period; i < n; ++i) {
             if (![self.sceneHistory[i] isEqual:self.sceneHistory[i - period]]) { repeats = NO; break; }
@@ -674,14 +721,15 @@ static NSString *sceneKey(NSDictionary *page) {
     }
     if (self.actionExecuted || !self.sceneHistory.count) {
         [self.sceneHistory addObject:self.regionScene];
-        if (self.sceneHistory.count > 12) [self.sceneHistory removeObjectAtIndex:0];
+        if (self.sceneHistory.count > (self.adaptiveEnabled ? 48 : 12)) [self.sceneHistory removeObjectAtIndex:0];
     }
     self.actionExecuted = NO;
     NSTimeInterval age = now - self.regionStart, stale = now - self.lastNovelty;
     // Four consecutively executed actions with verified unchanged observations
     // are stronger evidence than repeated scene identities alone. Never count
     // rejected, interrupted, or successful navigation actions in this streak.
-    BOOL cycle = (stale >= 15 && [self repeatingScenes]) ||
+    BOOL cycle = (self.adaptiveEnabled && stale>=4 && self.regionalNoEffectStreak>=3) ||
+        (stale >= 15 && [self repeatingScenes]) ||
         (stale >= 5 && self.regionalNoEffectStreak >= 4);
     BOOL advanced = self.exitLayerAdvanced;
     self.exitLayerAdvanced = NO;
@@ -705,6 +753,14 @@ static NSString *sceneKey(NSDictionary *page) {
         [self resetRegionAt:now];
         self.regionDecision = @"fork_arrived";
         return nil;
+    }
+    if (!self.rootVisible && self.adaptiveEnabled && self.exitAttempts<10) {
+        NSArray *probe=[self tabExclusions:candidates exhausted:YES];
+        if (probe) {
+            ++self.exitAttempts;
+            self.regionDecision=@"probe_unselected_bar";
+            return probe;
+        }
     }
     // A gesture can move a carousel without navigating up. Stop revisiting the
     // same source, even if an animation changes the accessibility fingerprint.
@@ -813,18 +869,55 @@ static NSString *sceneKey(NSDictionary *page) {
     // Favor actual native controls over heuristic text targets while evidence
     // is still available. Reuse still chooses among the native operations;
     // after they have been tried, inferred entries become eligible again.
+    if (self.adaptiveEnabled && untriedNative && !self.scrollContinuation) {
+        NSSet *original=[NSSet setWithArray:excluded];
+        for (NSDictionary *op in [self availableOperations:candidates])
+            if ([op[@"act"] hasPrefix:@"SCROLL_"] && ![original containsObject:op]) [excluded addObject:op];
+    }
     if(untriedNative) for(NSDictionary *c in candidates) {
         if(![c[@"recognition"] isEqual:@"inferred_label"] || ![c[@"clickable"] boolValue]) continue;
         NSDictionary *op=operation(@{@"act":@"CLICK",@"pos":c[@"bounds"] ?: @[]});
         if(op && ![nativeOperations containsObject:op] && ![excluded containsObject:op]) [excluded addObject:op];
     }
     }
-    BOOL otherActions = NO;
+    BOOL otherActions = NO, hasAlternative = NO;
+    if (self.adaptiveEnabled) {
+        // Apply weak geometry hints only among otherwise eligible forward
+        // operations. A sibling with the same bounds may still be actionable.
+        NSMutableSet *weak=[NSMutableSet set], *strong=[NSMutableSet set];
+        NSSet *blocked=[NSSet setWithArray:excluded];
+        for (NSDictionary *c in candidates) {
+            if (c[@"navigationTabID"] || [self navigationCandidate:c]) continue;
+            for (NSDictionary *op in [self availableOperations:@[c]]) {
+                if ([blocked containsObject:op]) continue;
+                BOOL scroll=[op[@"act"] hasPrefix:@"SCROLL_"];
+                BOOL defer=scroll ? [c[@"overflowDirections"] count] &&
+                    ![c[@"overflowDirections"] containsObject:op[@"act"]] : [c[@"staticHeader"] boolValue];
+                if (defer) [weak addObject:op]; else [strong addObject:op];
+            }
+        }
+        [weak minusSet:strong];
+        if (strong.count) [excluded addObjectsFromArray:weak.allObjects];
+    }
+    NSSet *masked = [NSSet setWithArray:excluded];
+    NSMutableOrderedSet *retry = [NSMutableOrderedSet orderedSet];
     for (NSDictionary *c in candidates) {
         if (c[@"navigationTabID"] || [self navigationCandidate:c]) continue;
-        for (NSDictionary *op in [self availableOperations:@[c]])
-            if (![excluded containsObject:op]) otherActions = YES;
+        for (NSDictionary *op in [self availableOperations:@[c]]) {
+            if ([masked containsObject:op]) continue;
+            otherActions = YES;
+            if (!self.nativePriorityEnabled) continue;
+            NSString *pair = [self keyFor:op fingerprint:self.fingerprint];
+            if (self.noEffects[pair] || self.transientRejections[pair])
+                [retry addObject:op];
+            else
+                hasAlternative = YES;
+        }
     }
+    // Only adjust the forward model mask. Never mark the page exhausted
+    // because of a first miss, and never use BACK or tabs as alternatives.
+    self.deferredRetryCount = hasAlternative ? retry.count : 0;
+    if (hasAlternative) [excluded addObjectsFromArray:retry.array];
     [excluded addObject:@{@"act":@"BACK"}];
     for (NSDictionary *candidate in candidates)
         if ([self navigationCandidate:candidate] || ((self.parentRoutes.count || (otherActions && self.protectingArrival)) && candidate[@"navigationTabID"]))
@@ -901,6 +994,15 @@ static NSString *sceneKey(NSDictionary *page) {
     NSDictionary *a = operation(action);
     if (!a)
         return;
+    NSString *role=action[@"coveredRole"];
+    if (self.adaptiveEnabled && !executed && !action[@"exitPostcondition"] &&
+        [a[@"act"] isEqual:@"CLICK"] && ( [role isEqual:@"native_role"] || [role isEqual:@"inferred_label"])) {
+        if (![role isEqual:self.coveredRole] || !self.coveredLocations) {
+            self.coveredRole=role;
+            self.coveredLocations=[NSMutableSet set];
+        }
+        [self.coveredLocations addObject:a];
+    } else self.coveredLocations=nil;
     self.awaitingParent = self.selectingExhaustedExit && executed ? self.parentRoutes.lastObject : nil;
     if (self.selectedNavigationTab) ++self.navigationActions;
     if ([a[@"act"] isEqual:@"CLICK"]) {
@@ -975,6 +1077,20 @@ static NSString *sceneKey(NSDictionary *page) {
 - (NSArray<NSDictionary *> *)exclusionsForCandidates:(NSArray<NSDictionary *> *)candidates {
     NSDictionary *page = self.blocked[self.fingerprint];
     NSMutableArray *out = [NSMutableArray array];
+    // Temporary only. A covered sibling is not a permanent rejection.
+    if (self.adaptiveEnabled && self.coveredLocations.count>=3) {
+        NSMutableSet *covered=[NSMutableSet set], *protected=[NSMutableSet set];
+        for (NSDictionary *c in candidates) {
+            if (![c[@"clickable"] boolValue]) continue;
+            NSDictionary *op=operation(@{@"act":@"CLICK",@"pos":c[@"bounds"] ?: @[]});
+            if (!op) continue;
+            if (c[@"navigationTabID"] || [self navigationCandidate:c] || ![c[@"recognition"] isEqual:self.coveredRole])
+                [protected addObject:op];
+            else [covered addObject:op];
+        }
+        [covered minusSet:protected];
+        [out addObjectsFromArray:covered.allObjects];
+    }
     for (NSString *key in [[page allKeys] sortedArrayUsingSelector:@selector(compare:)])
         [out addObject:page[key]];
     for(NSDictionary *a in [self availableOperations:candidates])
@@ -985,6 +1101,42 @@ static NSString *sceneKey(NSDictionary *page) {
         if (!cooling && ![self isDeferredCandidate:candidate]) continue;
         NSDictionary *click = operation(@{@"act":@"CLICK", @"pos":candidate[@"bounds"] ?: @[]});
         if (click) [out addObject:click];
+    }
+    if (self.adaptiveEnabled) {
+        NSMutableSet *weak=[NSMutableSet set], *strong=[NSMutableSet set];
+        for (NSDictionary *c in candidates) {
+            if (![c[@"clickable"] boolValue]) continue;
+            NSDictionary *tap=operation(@{@"act":@"CLICK",@"pos":c[@"bounds"] ?: @[]});
+            if (!tap) continue;
+            if ([c[@"recognition"] isEqual:@"inferred_label"] && !c[@"navigationTabID"] &&
+                ![self navigationCandidate:c] && ![c[@"editable"] boolValue]) {
+                NSString *pair=[self keyFor:tap fingerprint:self.fingerprint];
+                if (self.noEffects[pair] || self.transientRejections[pair] || [c[@"staticHeader"] boolValue])
+                    [weak addObject:tap];
+            } else [strong addObject:tap];
+        }
+        [weak minusSet:strong];
+        for (NSDictionary *op in weak) if (![out containsObject:op]) [out addObject:op];
+    }
+    // On a stable viewport, one unsuccessful exploratory swipe is enough
+    // to stop probing unsupported axes. Keep any direction with geometric
+    // evidence and every previously productive direction eligible.
+    if (self.adaptiveEnabled) {
+        NSMutableSet *missed=[NSMutableSet set], *supported=[NSMutableSet set];
+        for (NSDictionary *c in candidates) {
+            if (![c[@"scrollable"] boolValue]) continue;
+            for (NSDictionary *op in [self availableOperations:@[c]]) {
+                if (![op[@"act"] hasPrefix:@"SCROLL_"]) continue;
+                NSString *key=[self keyFor:op fingerprint:self.fingerprint];
+                if (self.noEffects[key]) [missed addObject:op[@"pos"]];
+                if ([c[@"overflowDirections"] containsObject:op[@"act"]] || [self.effectiveRoutes containsObject:key])
+                    [supported addObject:op];
+            }
+        }
+        if (missed.count) for (NSDictionary *op in [self availableOperations:candidates]) {
+            if (![op[@"act"] hasPrefix:@"SCROLL_"] || ![missed containsObject:op[@"pos"]]) continue;
+            if (![supported containsObject:op] && ![out containsObject:op]) [out addObject:op];
+        }
     }
     // XML class controls the core action pool; enforce the declared native axes
     // again here so unsupported directions cannot consume real gestures.
@@ -1038,7 +1190,71 @@ static NSString *sceneKey(NSDictionary *page) {
     }
     return reopened;
 }
+- (void)observeRecoveryProgress:(NSString *)transition atTime:(NSTimeInterval)now {
+    if (!transition.length) return;
+    if (!self.recoveryTransitions) self.recoveryTransitions = [NSMutableSet set];
+    if (self.recoveryTransitions.count < 4096 && ![self.recoveryTransitions containsObject:transition]) {
+        [self.recoveryTransitions addObject:transition];
+        if (self.recoveryFailures) ++self.novelArrivalsAfterRecovery;
+    }
+    [self recoveryFailuresAtTime:now];
+}
+- (BOOL)observeConfirmedRoute:(NSString *)transition scene:(NSString *)scene atTime:(NSTimeInterval)now {
+    if (!transition.length || !scene.length) return NO;
+    [self observeRecoveryProgress:transition atTime:now];
+    if (!self.recoveryFailures || now < self.lastRecoveryAt) return NO;
+    // Coverage can saturate. Keep a bounded sample of actual destinations,
+    // excluding returns, idle time, and interruptions between arrivals.
+    if (!self.routeScenes.count || now <= self.lastRouteAt || now-self.lastRouteAt > 45) {
+        self.routeScenes = [NSMutableArray arrayWithCapacity:32];
+        self.routeTimes = [NSMutableArray arrayWithCapacity:32];
+    }
+    self.lastRouteAt = now;
+    if (self.routeScenes.count == 32) {
+        [self.routeScenes removeObjectAtIndex:0];
+        [self.routeTimes removeObjectAtIndex:0];
+    }
+    [self.routeTimes addObject:@(now)];
+    [self.routeScenes addObject:scene];
+    NSUInteger n = self.routeScenes.count;
+    if (n < 16 || now-self.routeTimes.firstObject.doubleValue < 90) return NO;
+    NSArray *recent = [self.routeScenes subarrayWithRange:NSMakeRange(n-8,8)];
+    if ([NSSet setWithArray:recent].count < 6) return NO;
+    // Replaying a fixed tour must not buy another relaunch.
+    for (NSUInteger period=2; period<=MIN(16,n/2); ++period) {
+        NSUInteger j=n-MAX(period,8);
+        while (j<n && [self.routeScenes[j] isEqual:self.routeScenes[j-period]]) ++j;
+        if (j==n) return NO;
+    }
+    self.recoveryFailures = 0;
+    return YES;
+}
+- (void)recordRecoveryAtTime:(NSTimeInterval)now {
+    [self.routeScenes removeAllObjects];
+    [self.routeTimes removeAllObjects];
+    ++self.recoveryFailures;
+    self.novelArrivalsAfterRecovery = 0;
+    self.lastRecoveryAt = now;
+}
+- (NSUInteger)recoveryFailuresAtTime:(NSTimeInterval)now {
+    // Novel arrivals have a separate fast path. Time alone never qualifies.
+    if (self.recoveryFailures && self.novelArrivalsAfterRecovery >= 2 && now - self.lastRecoveryAt >= 30)
+        self.recoveryFailures = 0;
+    return self.recoveryFailures;
+}
+- (void)discardInterruptedAction {
+    self.coveredLocations=nil;
+    self.pending=nil;
+    self.pendingTab=nil;
+    self.actionExecuted=NO;
+    self.awaitingParent=nil;
+    self.selectingExhaustedExit=NO;
+    self.scrollContinuation=nil;
+    self.regionalNoEffectStreak=0;
+    [self confirmExhaustion:NO atTime:0];
+}
 - (void)clearPending {
+    [self discardInterruptedAction];
     self.exitLayerAdvanced = NO;
     self.pendingTab = nil;
     self.protectingArrival = NO;

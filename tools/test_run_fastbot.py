@@ -18,6 +18,12 @@ class EntryTests(unittest.TestCase):
   self.assertIn('DEVELOPMENT_TEAM=TEAM',build)
   self.assertFalse(any('CODE_SIGNING_ALLOWED=NO' in s for s in build))
   self.assertIn('--run',run)
+ def test_seed_and_version_pin(self):
+  for seed in [0,-1,2**32,True]:
+   with self.assertRaises(ValueError):load_settings(dict(self.settings(),seed=seed))
+  with self.assertRaises(ValueError):load_settings(dict(self.settings(),expected_version='unknown'))
+  config=load_settings(dict(self.settings(),seed=77,expected_version='1.2.3+4'))
+  self.assertEqual(make_commands(Path('/project'),Path('/state'),Path('/results'),config)[2]['FASTBOT_SEED'],'77')
  def test_invalid_minutes_rejected(self):
   with self.assertRaises(ValueError):load_settings({'device':'a','bundle_id':'b','process':'c','team':'d','minutes':0})
  def test_missing_identity_rejected(self):

@@ -55,9 +55,17 @@
          </EnvironmentVariable>
          <EnvironmentVariable key = "FASTBOT_HISTORY" value = "${FASTBOT_HISTORY}" isEnabled = "YES">
          </EnvironmentVariable>
+         <EnvironmentVariable key = "FASTBOT_SEED" value = "${FASTBOT_SEED}" isEnabled = "YES">
+         </EnvironmentVariable>
          <EnvironmentVariable key = "FASTBOT_SECONDS" value = "${FASTBOT_SECONDS}" isEnabled = "YES">
          </EnvironmentVariable>
          <EnvironmentVariable key = "FASTBOT_EXPLORATION_POLICY" value = "${FASTBOT_EXPLORATION_POLICY}" isEnabled = "YES">
+         </EnvironmentVariable>
+         <EnvironmentVariable key = "FASTBOT_DEV_404" value = "${FASTBOT_DEV_404}" isEnabled = "YES">
+         </EnvironmentVariable>
+         <EnvironmentVariable key = "FASTBOT_MICROPHONE_ACCESS" value = "${FASTBOT_MICROPHONE_ACCESS}" isEnabled = "YES">
+         </EnvironmentVariable>
+         <EnvironmentVariable key = "FASTBOT_CAMERA_ACCESS" value = "${FASTBOT_CAMERA_ACCESS}" isEnabled = "YES">
          </EnvironmentVariable>
          <EnvironmentVariable key = "FASTBOT_PHOTO_ACCESS" value = "${FASTBOT_PHOTO_ACCESS}" isEnabled = "YES">
          </EnvironmentVariable>

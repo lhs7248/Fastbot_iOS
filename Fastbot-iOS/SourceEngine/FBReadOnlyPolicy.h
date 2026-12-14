@@ -6,6 +6,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic,readonly) BOOL valid;
 @property(nonatomic,readonly) NSTimeInterval noveltySeconds;
 - (instancetype)initWithEnvironment:(NSDictionary<NSString *,NSString *> *)environment;
+- (BOOL)knownDevelopmentNotice:(NSDictionary *)snapshot environment:(NSDictionary *)env;
 - (nullable NSString *)runtimeErrorInSnapshot:(NSDictionary *)snapshot;
 - (NSDictionary *)projectSnapshot:(NSDictionary *)snapshot;
 - (BOOL)allowsAction:(NSDictionary *)action target:(NSDictionary *)target inSnapshot:(NSDictionary *)snapshot;

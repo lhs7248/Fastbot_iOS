@@ -25,11 +25,21 @@ static inline BOOL FBIsRecoverableActionIssue(NSString *summary, NSString *detai
                                               @"type text"];
     BOOL targetOperation = [operation hasPrefix:@"failed to no matches found for elements matching predicate"] ||
         [operation hasPrefix:@"failed to get matching snapshot: no matches found for elements matching predicate"];
+    if ([operation hasPrefix:@"failed to no matches found for first query match sequence: `descendants matching type "] &&
+        [operation containsString:@"` -> `elements matching predicate "] &&
+        [operation containsString:@"given input app element pid: "]) targetOperation=YES;
     for (NSString *verb in targetOperations) {
         if ([operation hasPrefix:[@"failed to " stringByAppendingString:verb]]) {
             targetOperation = YES;
             break;
         }
+    }
+    if ([operation hasPrefix:@"failed to get matching snapshot: no matches found for element at index "]) {
+        NSScanner *scanner=[NSScanner scannerWithString:[operation substringFromIndex:
+            [@"failed to get matching snapshot: no matches found for element at index " length]]];
+        scanner.charactersToBeSkipped=nil;
+        targetOperation=[scanner scanCharactersFromSet:NSCharacterSet.decimalDigitCharacterSet intoString:nil] &&
+            [scanner scanString:@" from input" intoString:nil];
     }
     if (!targetOperation) return NO;
 

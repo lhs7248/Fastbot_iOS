@@ -78,10 +78,15 @@ MUTATION_WORDS = ('取消订单',
 
 def load_settings(values):
     if not isinstance(values,dict):raise ValueError('configuration must be an object')
-    allowed={'memory_context','exploration_policy','collection_minutes','preserve_process','cpu_required','device','bundle_id','process','team','pmd','minutes','throttle','sample_interval','memory_growth_rate','memory_growth_ratio','engine','read_only','allowed_labels','blocked_modules','novelty_seconds','business_profile','monkey'}
+    allowed={'seed','expected_version','memory_context','exploration_policy','collection_minutes','preserve_process','cpu_required','device','bundle_id','process','team','pmd','minutes','throttle','sample_interval','memory_growth_rate','memory_growth_ratio','engine','read_only','allowed_labels','blocked_modules','novelty_seconds','business_profile','monkey'}
     if set(values)-allowed:raise ValueError('unknown configuration keys: '+', '.join(sorted(set(values)-allowed)))
     result={'preserve_process':False,'cpu_required':True,'read_only':True,'allowed_labels':[],'blocked_modules':[],'novelty_seconds':180,'minutes':10,'throttle':300,'sample_interval':5,'memory_growth_rate':None,'memory_growth_ratio':None,**values}
     result.setdefault('engine','source')
+    if 'seed' in result and (type(result['seed']) is not int or not 0 < result['seed'] < 2**32):
+        raise ValueError('seed must be a positive uint32')
+    if 'expected_version' in result and (not isinstance(result['expected_version'], str) or
+            not re.fullmatch(r'[A-Za-z0-9._-]+[+][A-Za-z0-9._-]+',result['expected_version'])):
+        raise ValueError('expected version must be version+build')
     policy = result.setdefault('exploration_policy', 'baseline')
     if policy not in ('baseline', 'region', 'shadow', 'frontier', 'adaptive'):
         raise ValueError('invalid exploration policy')
@@ -147,7 +152,7 @@ def resolve_cli_settings(root, args):
     if not isinstance(values, dict):
         raise ValueError('configuration must be an object')
     overrides = {key: value for key, value in vars(args).items()
-                 if value is not None and key not in ('dry_run', 'config', 'live_report', 'photo_access')}
+                 if value is not None and key not in ('dry_run', 'config', 'live_report', 'photo_access', 'camera_access', 'ignore_dev_grayrules_404')}
     if args.bundle_id is not None and args.config is None and args.read_only is not True and args.engine != 'legacy':
         # Reuse only host setup. A different app must not inherit the previous
         # app's executable, business profile or safety policy.
@@ -166,13 +171,19 @@ def workspace_podfile(engine):
     return "platform :ios, '15.0'\nproject 'Fastbot-iOS.xcodeproj'\ntarget 'FastbotRunner' do\n  pod 'fastbot', :path => './', :subspecs => ['%s']\nend\n" % subspec
 
 
+def monitor_slack(settings):
+    if settings.get('monkey') and settings.get('exploration_policy') in ('adaptive','shadow'):
+        return 180+min(600,settings['minutes']*30)
+    return 180
+
+
 def make_commands(root,state,results,settings):
     common=['-workspace','Fastbot-iOS.xcworkspace','-scheme','FastbotRunner','-configuration','Release','-destination','platform=iOS,id='+settings['device'],'-derivedDataPath',str(state/'DerivedData')]
     build=['xcodebuild','build-for-testing',*common,'DEVELOPMENT_TEAM='+settings['team'],'PRODUCT_BUNDLE_IDENTIFIER=com.fastbot.local.runner','IPHONEOS_DEPLOYMENT_TARGET=15.0','CODE_SIGN_STYLE=Automatic','CODE_SIGN_IDENTITY=Apple Development']
     test=['xcodebuild','test-without-building',*common,'-resultBundlePath',str(results/'test.xcresult'),'-only-testing:FastbotRunner/FastbotRunner/testFastbot']
     if settings.get('monkey'):
         test.extend(['-test-timeouts-enabled', 'NO'])
-    run=[sys.executable,str(root/'tools/js-monitor/monitor.py'),'--pmd',settings['pmd'],'--udid',settings['device'],'--process',settings['process'],'--seconds',str(settings['minutes']*60+180),'--out',str(results/'monitor'),'--run',*test]
+    run=[sys.executable,str(root/'tools/js-monitor/monitor.py'),'--pmd',settings['pmd'],'--udid',settings['device'],'--process',settings['process'],'--seconds',str(settings['minutes']*60+monitor_slack(settings)),'--out',str(results/'monitor'),'--run',*test]
     if settings.get('engine', 'source') == 'source':
         at = run.index('--run')
         run[at:at] = ['--source-run-id', results.name, '--source-runner-bundle', 'com.fastbot.local.runner.xctrunner']
@@ -185,6 +196,10 @@ def make_commands(root,state,results,settings):
     env.update(FASTBOT_READ_ONLY='1' if settings.get('read_only',True) else '0', FASTBOT_ALLOWED_LABELS=json.dumps(settings.get('allowed_labels',[]),ensure_ascii=False), FASTBOT_BLOCKED_MODULES=json.dumps(settings.get('blocked_modules',[]),ensure_ascii=False), FASTBOT_NOVELTY_SECONDS=str(settings.get('novelty_seconds',180)))
     env.update(FASTBOT_HISTORY='', FASTBOT_SECONDS=str(settings.get('segment_seconds', settings['minutes']*60)))
     env['FASTBOT_EXPLORATION_POLICY'] = settings.get('exploration_policy', 'baseline')
+    env['FASTBOT_SEED'] = str(settings.get('seed',42))
+    env['FASTBOT_DEV_404'] = '1' if settings.get('ignore_dev_grayrules_404') else '0'
+    env['FASTBOT_MICROPHONE_ACCESS'] = 'allow' if __import__('os').environ.get('FASTBOT_ALLOW_MICROPHONE_FOR') == settings['bundle_id'] else 'manual'
+    env['FASTBOT_CAMERA_ACCESS'] = settings.get('camera_access','manual')
     env['FASTBOT_PHOTO_ACCESS'] = settings.get('photo_access', 'manual')
     env['FASTBOT_PRESERVE_PROCESS']='1' if settings.get('preserve_process') else '0'
     env['FASTBOT_USE_HOST_PRELAUNCH']='1' if settings.get('monkey') and not settings.get('preserve_process') else '0'
@@ -195,7 +210,7 @@ def make_performance_command(root, results, settings):
     return [sys.executable, str(root/'tools/performance/collect.py'), '--pmd', settings['pmd'],
             '--udid', settings['device'], '--process', settings['process'],
             '--interval', str(settings.get('sample_interval', 5)),
-            '--seconds', str(settings.get('collection_minutes', settings['minutes']) * 60 + 180),
+            '--seconds', str(settings.get('collection_minutes', settings['minutes']) * 60 + monitor_slack(settings)),
             '--out', str(results/'performance'),
             '--ready-file', str(results/'performance/ready.json')]
 
@@ -289,6 +304,7 @@ def run_measurement(root, results, settings, run, env, cwd):
         summary['mode'] = 'monkey'
         summary['explorationPolicy'] = settings.get('exploration_policy','baseline')
         summary['appVersion'] = settings.get('app_version')
+        summary['seed'] = settings.get('seed',42)
     code = 1
     from native_crash import snapshot as native_snapshot, finish as finish_native
     native_baseline = None
@@ -376,7 +392,7 @@ def run_measurement(root, results, settings, run, env, cwd):
         summary['nativeCrashReport'] = str(results/'native-crash/summary.json')
         summary['cleanup']={'scope':'owned_host_processes','monitor_stopped':monitor is None or monitor.poll() is not None,'performance_collector_stopped':perf is None or perf.poll() is not None}
         summary.update(endedAt=now(), monitorExitCode=code,
-                       performanceCollectorExitCode=perf.returncode if perf else None, exitCode=code)
+                       performanceCollectorExitCode=perf.returncode if perf else None, workloadExitCode=code, exitCode=code)
         if settings.get('engine') == 'source':
             from source_evidence import export_source_evidence
             try:
@@ -440,6 +456,10 @@ def run_measurement(root, results, settings, run, env, cwd):
             code = 7
             summary['exitCode'] = code
             summary['acceptance'] = ios_acceptance(settings, summary, monitor_evidence, performance_evidence)
+        if settings.get('monkey') and settings.get('exploration_policy') in ('adaptive','frontier','shadow'):
+            from exploration_admission import evaluate as evaluate_stage
+            summary['explorationAdmission']=evaluate_stage(summary, settings.get('segment_seconds',settings['minutes']*60))
+            (results/'exploration-admission.json').write_text(json.dumps(summary['explorationAdmission'],indent=2))
         (results/'acceptance.json').write_text(json.dumps(summary['acceptance'],ensure_ascii=False,indent=2))
         (results/'run-summary.json').write_text(json.dumps(summary, indent=2))
         try:
@@ -448,6 +468,9 @@ def run_measurement(root, results, settings, run, env, cwd):
             if code == 0: code=7
             summary.update(exitCode=code,reportError=str(exc))
             summary['acceptance']=ios_acceptance(settings,summary,monitor_evidence,{})
+            if 'explorationAdmission' in summary:
+                summary['explorationAdmission']=evaluate_stage(summary, settings.get('segment_seconds',settings['minutes']*60))
+                (results/'exploration-admission.json').write_text(json.dumps(summary['explorationAdmission'],indent=2))
             (results/'acceptance.json').write_text(json.dumps(summary['acceptance'],ensure_ascii=False,indent=2))
             (results/'run-summary.json').write_text(json.dumps(summary,indent=2))
             (results/'report.html').write_text('<!doctype html><meta charset="utf-8"><title>报告生成未完成</title><p>报告生成未完成，请查看<a href="acceptance.json">统一验收结果</a>和<a href="run-summary.json">运行记录</a>。</p>')
@@ -469,7 +492,11 @@ def main():
     p.add_argument('--novelty-seconds',type=int)
     p.add_argument('--config',type=Path)
     p.add_argument('--exploration-policy', choices=['baseline', 'region', 'shadow', 'frontier', 'adaptive'])
+    p.add_argument('--seed',type=int,help='Native Reuse random seed, default 42')
+    p.add_argument('--expected-version',help='Require exact installed version+build before launching')
     p.add_argument('--memory-context', help='Opaque account/permission test-environment identifier; omitted means no cross-run memory')
+    p.add_argument('--ignore-dev-grayrules-404',action='store_true')
+    p.add_argument('--camera-access', choices=['manual','allow'], default='manual')
     p.add_argument('--photo-access', choices=['manual', 'full'], default='manual',
                    help='Grant full library access only on the target app’s system photo prompt')
     p.add_argument('--live-report',action='store_true',help='Print a loopback link for this run’s live and final reports')
@@ -479,6 +506,13 @@ def main():
         settings=resolve_cli_settings(root,a)
         if a.photo_access == 'full' and (settings.get('read_only', True) or settings['engine'] != 'source'):
             p.error('--photo-access full requires a non-read-only source run')
+        if a.camera_access=='allow' and not settings.get('monkey'):
+            p.error('--camera-access allow requires source Monkey')
+        if a.ignore_dev_grayrules_404 and (not settings.get('monkey') or
+                settings.get('bundle_id')!='org.reactjs.native.example.xlb.test' or not settings.get('expected_version')):
+            p.error('known development overlay requires pinned xlb test Monkey')
+        settings['ignore_dev_grayrules_404']=a.ignore_dev_grayrules_404
+        settings['camera_access']=a.camera_access
         settings['photo_access'] = a.photo_access
     except (ValueError,OSError) as e:p.error(str(e))
     state=root/'.fastbot';build_state=engine_state(state,settings['engine']);workspace=build_state/'workspace'
@@ -530,13 +564,19 @@ def main():
         if settings.get('monkey'):
             verify_media_policy(build_state/'DerivedData/Build/Products',results)
         # Collect performance before the log monitor starts Fastbot and launches the target.
-        if settings.get('exploration_policy') == 'adaptive':
-            from adaptive_exploration import run_segments, installed_version
+        if settings.get('expected_version') or settings.get('monkey'):
+            from adaptive_exploration import installed_version
             try:
                 settings['app_version'] = installed_version(settings, device_lock.inherited_fds)
             except (OSError, ValueError, KeyError, subprocess.SubprocessError):
                 settings['app_version'] = None
+            if settings.get('expected_version') and settings['app_version'] != settings['expected_version']:
+                raise RuntimeError('Installed application identity or version does not match the pinned test build')
+        if settings.get('exploration_policy') == 'adaptive':
+            from adaptive_exploration import run_segments
             def execute_segment(current, segment_env, remaining):
+                if current != results and installed_version(settings, device_lock.inherited_fds) != settings['app_version']:
+                    raise RuntimeError('Test build changed during recovery')
                 segment = dict(settings, segment_seconds=remaining)
                 pin_inputs(root, current, segment)
                 if current != results:

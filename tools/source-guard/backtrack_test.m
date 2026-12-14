@@ -12,10 +12,75 @@ static void observe(FBExplorationGuard *guard, NSString *page, NSArray *items) {
 }
 int main(void) {
     @autoreleasepool {
+        FBExplorationGuard *visits=[FBExplorationGuard new];
+        visits.adaptiveEnabled=YES;
+        NSDictionary *origin=button(@"Open",80), *edge=@{@"act":@"BACK"};
+        for(int visit=0;visit<2;visit++) {
+            observe(visits,@"origin",@[origin]);
+            [visits recordAction:click(origin) executed:YES reason:@"executed"];
+            observe(visits,@"empty",@[]);
+            NSCAssert(![[visits exclusionsForCandidates:@[]] containsObject:edge],@"fresh forward visit");
+            for(int j=0;j<2;j++) {
+                [visits recordAction:edge executed:YES reason:@"executed"];
+                observe(visits,@"empty",@[]);
+            }
+            NSCAssert([[visits exclusionsForCandidates:@[]] containsObject:edge],@"bounded back attempts");
+            [visits clearPending];
+        }
+        FBExplorationGuard *probeGuard=[FBExplorationGuard new];
+        probeGuard.adaptiveEnabled=YES;
+        NSMutableArray *bar=[NSMutableArray array];
+        for(int i=0;i<3;i++){
+            NSMutableDictionary *item=[button([@(i) stringValue],i*20) mutableCopy];
+            [item addEntriesFromDictionary:@{@"navigationGroup":@"main",@"navigationNativeBottomBar":@YES,
+                @"navigationTabID":item[@"label"],@"navigationSelected":@(i==0)}];
+            [bar addObject:item];
+        }
+        observe(probeGuard,@"root",bar);
+        bar[0][@"navigationSelected"]=@NO;
+        observe(probeGuard,@"child",bar);
+        NSArray *probe=[probeGuard exhaustedExitExclusionsForCandidates:bar];
+        NSCAssert([probe containsObject:click(bar[0])] && ![probe containsObject:click(bar[1])] &&
+                  [probe containsObject:@{@"act":@"BACK"}],@"known bar probe excludes previous selection");
+        NSCAssert([[probeGuard valueForKey:@"visitedNavigationTabs"] count]==1,@"probe is not arrival");
+        FBExplorationGuard *recovery = [FBExplorationGuard new];
+        [recovery observeRecoveryProgress:@"seen" atTime:0];
+        [recovery recordRecoveryAtTime:10];
+        [recovery observeRecoveryProgress:@"seen" atTime:41];
+        NSCAssert([recovery recoveryFailuresAtTime:41] == 1, @"replayed route cannot replenish recovery");
+        [recovery observeRecoveryProgress:@"new-1" atTime:42];
+        [recovery observeRecoveryProgress:@"new-2" atTime:43];
+        NSCAssert([recovery recoveryFailuresAtTime:43] == 0, @"sustained novel arrivals replenish recovery");
+        [recovery recordRecoveryAtTime:44];
+        [recovery recordRecoveryAtTime:45];
+        NSCAssert([recovery recoveryFailuresAtTime:90] == 2, @"time and relaunch alone do not replenish recovery");
+        for (int variant=0; variant<8; variant++) {
+            FBExplorationGuard *g=[FBExplorationGuard new];
+            for(int j=0;j<16;j++) [g observeRecoveryProgress:@(j).stringValue atTime:j*0.5];
+            [g recordRecoveryAtTime:10];
+            for(int j=0;j<16;j++){
+                NSString *scene=@(variant==1 ? j%4 : (variant>=5 ? j%(variant+1) : j)).stringValue;
+                double time=11+j*(variant==2 ? 2 : 8)+(variant==3 && j>=4 ? 90 : 0);
+                [g observeConfirmedRoute:scene scene:variant==4 ? @"same" : scene atTime:time];
+            }
+            NSCAssert([g recoveryFailuresAtTime:300]==(variant==0 ? 0 : 1),@"known routes require sustained diverse arrivals: %d",variant);
+        }
+
         FBExplorationGuard *guard = [FBExplorationGuard new];
         NSDictionary *list = button(@"Collection", 10), *first = button(@"First", 20), *second = button(@"Second", 40);
         NSDictionary *back = @{@"act":@"BACK"};
         NSDictionary *verifiedBack = @{@"act":@"BACK", @"exitPostcondition":@"parent"};
+        FBExplorationGuard *unknown = [FBExplorationGuard new];
+        observe(unknown, @"child", @[]);
+        [unknown recordAction:verifiedBack executed:YES reason:@""];
+        NSDictionary *stayed = [unknown observePage:@{@"pageKey":@"child", @"activityKey":@"child",
+            @"candidates":@[]} inputVisible:NO];
+        NSCAssert([stayed[@"exitOutcome"] isEqual:@"no_arrival"], @"unchanged return is rejected without a parent");
+        [unknown recordAction:verifiedBack executed:YES reason:@""];
+        NSDictionary *unknownArrival = [unknown observePage:@{@"pageKey":@"untracked", @"activityKey":@"untracked",
+            @"candidates":@[]} inputVisible:NO];
+        NSCAssert([unknownArrival[@"exitOutcome"] isEqual:@"parent_unverified"] && unknown.progressCount == 0,
+            @"navigation without parent evidence cannot become an effective transition");
         FBExplorationGuard *verified = [FBExplorationGuard new];
         observe(verified, @"parent", @[list]);
         [verified recordAction:click(list) executed:YES reason:@""];
@@ -43,6 +108,8 @@ int main(void) {
             @"escapeGesture":@"edge_back",@"candidates":@[]};
         NSDictionary *partial=[previewGuard observePage:middle inputVisible:NO];
         NSCAssert([partial[@"exitOutcome"] isEqual:@"intermediate_layer"], @"closing a preview is partial progress");
+        NSCAssert(previewGuard.observedActionCount == 2 && previewGuard.progressCount == 1,
+            @"intermediate exits settle evidence without becoming confirmed progress");
         NSCAssert([previewGuard regionExclusionsForPage:middle atTime:4] &&
             [previewGuard.regionDecision isEqual:@"intermediate_ascend"], @"intermediate layer continues exit immediately");
         FBExplorationGuard *slowGuard = [FBExplorationGuard new];

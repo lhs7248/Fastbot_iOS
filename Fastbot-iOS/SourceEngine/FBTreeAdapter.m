@@ -1,3 +1,4 @@
+#import "FBInteractionEvidence.h"
 #import "FBTreeAdapter.h"
 #import <math.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -88,7 +89,7 @@ static BOOL inferredLabelTarget(NSString *kind, NSString *label, double w, doubl
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         progress = [NSRegularExpression regularExpressionWithPattern:
-            @"^(?:loading|processing(?: assets)?|please wait|正在加载|加载中|处理中|正在处理|请稍候|请稍等|正在处理资源)(?:[ .…]+)?(?:[0-9]{1,3}%)?$"
+            @"^(?:loading|processing(?: assets)?|please wait|正在加载(?:图片|头像|内容|数据|资源)?|加载中|处理中|正在处理|请稍候|请稍等|正在处理资源)(?:[ .…]+)?(?:[0-9]{1,3}%)?$"
             options:NSRegularExpressionCaseInsensitive error:nil];
     });
     NSString *trimmed = [label stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
@@ -257,7 +258,9 @@ static NSDictionary<NSValue *, NSDictionary *> *navigationTabs(NSDictionary *nod
         labels[label] = child;
         if ([child[@"selected"] boolValue]) ++selected;
     }
-    if (labels.count < 2 || selected != 1) return nil;
+    // A More-style subpage may retain its bottom bar with no current item.
+    // The explorer still requires a previously verified group before use.
+    if (labels.count < 2 || (selected != 1 && !(native && selected==0 && labels.count>=3))) return nil;
     NSMutableString *group = [NSMutableString stringWithString:@"fastbot:navigation:"];
     for (NSString *label in [labels.allKeys sortedArrayUsingSelector:@selector(compare:)])
         [group appendFormat:@"%lu:%@", (unsigned long)label.length, label];
@@ -313,23 +316,56 @@ static BOOL sheetHeaderDismiss(NSDictionary *child, NSDictionary *parent, NSArra
     }
     return NO;
 }
+// In a system photo picker a cell tap can immediately commit a selection.
+static BOOL photoFooter(NSDictionary *node, NSUInteger depth) {
+    for (NSDictionary *child in node[@"children"]) {
+        if (depth && [child[@"kind"] isEqual:@"other"] && photoFooter(child,depth-1)) return YES;
+        NSString *label=str(child[@"label"]);
+        if ([child[@"kind"] isEqual:@"staticText"] &&
+            ([label containsString:@"张照片"] || [label containsString:@"張照片"] ||
+             [label.lowercaseString hasSuffix:@" photos"])) return YES;
+    }
+    return NO;
+}
+// Require a full-size native dismissal shield plus a bottom-aligned
+// content sibling. Geometry alone must never hide ordinary list items.
+static BOOL dismissalShield(NSDictionary *node, NSArray *screen) {
+    NSArray *f=node[@"frame"], *children=node[@"children"];
+    if (!numbers(f) || !numbers(screen) || children.count!=2 ||
+        ![node[@"kind"] isEqual:@"other"] || [f[2] doubleValue]<.9*([screen[2] doubleValue]-[screen[0] doubleValue]) ||
+        [f[3] doubleValue]<.65*([screen[3] doubleValue]-[screen[1] doubleValue])) return NO;
+    NSDictionary *shield=children[0], *panel=children[1];
+    NSString *name=str(shield[@"label"]).lowercaseString;
+    NSArray *p=panel[@"frame"];
+    if (![shield[@"kind"] isEqual:@"button"] || ![shield[@"frame"] isEqual:f] ||
+        (shield[@"enabled"] && ![shield[@"enabled"] boolValue]) || nativeClickDescendant(shield,f) ||
+        !([name hasPrefix:@"关闭"] || [name hasPrefix:@"close"] || [name hasPrefix:@"dismiss"]) ||
+        !numbers(p) || ![panel[@"children"] count]) return NO;
+    return [p[2] doubleValue]>=[f[2] doubleValue]*.8 && [p[3] doubleValue]>60 &&
+        [p[1] doubleValue]>[f[1] doubleValue]+48 &&
+        fabs([p[1] doubleValue]+[p[3] doubleValue]-[f[1] doubleValue]-[f[3] doubleValue])<=2;
+}
 static void collectSheetDismissHints(NSDictionary *parent, NSArray *screen, NSMutableArray *hints) {
     if (hints.count>1 || !numbers(screen) || ![parent isKindOfClass:NSDictionary.class]) return;
     NSArray *p=parent[@"frame"];
     if (numbers(p) && [@[@"other",@"sheet"] containsObject:parent[@"kind"]]) {
         double x=[p[0] doubleValue],y=[p[1] doubleValue],w=[p[2] doubleValue],h=[p[3] doubleValue];
         double sw=[screen[2] doubleValue]-[screen[0] doubleValue],sh=[screen[3] doubleValue]-[screen[1] doubleValue];
-        if(w>=sw*.8 && h>=sh*.4 && y-[screen[1] doubleValue]>=48 && fabs(y+h-[screen[3] doubleValue])<=24) {
+        if(w>=sw*.8 && h>=sh*.18 && y-[screen[1] doubleValue]>=48 && fabs(y+h-[screen[3] doubleValue])<=24) {
             for(NSDictionary *child in parent[@"children"]) {
                 NSArray *f=child[@"frame"];
-                if(![child[@"kind"] isEqual:@"other"] || str(child[@"label"]).length || str(child[@"identifier"]).length ||
+                BOOL button=[child[@"kind"] isEqual:@"button"];
+                if((!button && ![child[@"kind"] isEqual:@"other"]) || str(child[@"label"]).length || str(child[@"identifier"]).length ||
+                   str(child[@"value"]).length || [child[@"selected"] boolValue] ||
                    [child[@"children"] count] || (child[@"enabled"] && ![child[@"enabled"] boolValue]) || !numbers(f)) continue;
                 double bx=[f[0] doubleValue],by=[f[1] doubleValue],bw=[f[2] doubleValue],bh=[f[3] doubleValue];
                 if(bw<12||bw>36||bh<12||bh>36||fabs(bw-bh)>8||by<y||by-y>50||bx+bw>x+w||x+w-bx-bw>32) continue;
                 for(NSDictionary *title in parent[@"children"]) {
                     NSArray *t=title[@"frame"];
                     if(![title[@"kind"] isEqual:@"staticText"] || !str(title[@"label"]).length || !numbers(t) ||
-                       fabs([t[0] doubleValue]+[t[2] doubleValue]/2-x-w/2)>24 ||
+                       (fabs([t[0] doubleValue]+[t[2] doubleValue]/2-x-w/2)>24 &&
+                        !(button && [t[2] doubleValue]>=w*.45 && [t[0] doubleValue]>=x &&
+                          [t[0] doubleValue]+[t[2] doubleValue]<=bx)) ||
                        fabs([t[1] doubleValue]+[t[3] doubleValue]/2-by-bh/2)>16) continue;
                     [hints addObject:@{@"bounds":@[@(bx),@(by),@(bx+bw),@(by+bh)],@"nativePath":child[@"nativePath"] ?: @[],
                         @"title":str(title[@"label"]),@"containerFrame":p}];
@@ -342,9 +378,9 @@ static void collectSheetDismissHints(NSDictionary *parent, NSArray *screen, NSMu
     for(NSDictionary *child in parent[@"children"]) collectSheetDismissHints(child,screen,hints);
 }
 
-static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bundle, NSMutableString *xml,
+static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSArray *clip, NSString *bundle, NSMutableString *xml,
                  NSMutableString *structure, NSMutableArray *candidates, NSUInteger *count,
-                 BOOL ancestorEnabled, NSMutableDictionary *clickRegions, NSMutableDictionary *liveCounts, BOOL isHeaderBack, BOOL insideWeb, NSMutableSet *scrollRegions, NSDictionary *inheritedTabs, NSString *recordFamily, BOOL sheetDismiss, NSArray *headerChildren) {
+                 BOOL ancestorEnabled, NSMutableDictionary *clickRegions, NSMutableDictionary *liveCounts, BOOL isHeaderBack, BOOL insideWeb, NSMutableSet *scrollRegions, NSDictionary *inheritedTabs, NSString *recordFamily, BOOL sheetDismiss, NSArray *headerChildren, BOOL captureSurface) {
     if (![n isKindOfClass:NSDictionary.class] || [FBTreeAdapter isSystemInputContainer:n])
         return;
     (*count)++;
@@ -355,16 +391,17 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
                    (!n[@"enabled"] || [n[@"enabled"] boolValue]);
     BOOL editable = [@[ @"textField", @"textView", @"secureTextField" ] containsObject:kind];
     BOOL scroll = [@[ @"scrollView", @"table", @"collectionView", @"webView" ] containsObject:kind];
+    BOOL clipsChildren=scroll;
     BOOL click = editable || [@[ @"button", @"tab", @"cell", @"link", @"switch" ] containsObject:kind];
     double l = 0, t = 0, r = 0, b = 0;
-    BOOL valid = numbers(n[@"frame"]) && numbers(screen);
+    BOOL valid = numbers(n[@"frame"]) && numbers(clip);
     if (valid) {
         NSArray *f = n[@"frame"];
         double x = [f[0] doubleValue], y = [f[1] doubleValue], w = [f[2] doubleValue], h = [f[3] doubleValue];
-        l = fmax(x, [screen[0] doubleValue]);
-        t = fmax(y, [screen[1] doubleValue]);
-        r = fmin(x + w, [screen[2] doubleValue]);
-        b = fmin(y + h, [screen[3] doubleValue]);
+        l = fmax(x, [clip[0] doubleValue]);
+        t = fmax(y, [clip[1] doubleValue]);
+        r = fmin(x + w, [clip[2] doubleValue]);
+        b = fmin(y + h, [clip[3] doubleValue]);
         valid = w > 0 && h > 0 && r > l && b > t;
     }
     if (!valid) {
@@ -401,14 +438,19 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
         if (!regionIdentities) { regionIdentities=[NSMutableSet set];clickRegions[region]=regionIdentities; }
         [regionIdentities addObject:liveIdentity];
     }
-    scroll = scroll && enabled && valid && ![scrollRegions containsObject:region];
+    BOOL mediaGrid=[kind isEqual:@"collectionView"] && photoFooter(n,2);
+    scroll = scroll && !mediaGrid && enabled && valid && ![scrollRegions containsObject:region];
     if (scroll) [scrollRegions addObject:region];
     if (n[@"readOnlyClick"]) click = click && [n[@"readOnlyClick"] boolValue];
-    if (click && isAccountCancellation(label)) click = NO;
+    if (click && (isAccountCancellation(label) || FBUnsafeInteraction(label) || FBUnsafeInteraction(ident))) click = NO;
     if (click && !label.length) {
         for (NSDictionary *child in n[@"children"]) {
-            if (isAccountCancellation(str(child[@"label"]))) { click = NO; break; }
+            if (isAccountCancellation(str(child[@"label"])) || FBUnsafeInteraction(str(child[@"label"]))) { click = NO; break; }
         }
+    }
+    if (captureSurface) {
+        scroll=NO;
+        click=click && [kind isEqual:@"button"] && [@[@"取消",@"关闭",@"返回",@"Cancel",@"Close",@"Back"] containsObject:label];
     }
     if (n[@"readOnlyScroll"]) scroll = scroll && [n[@"readOnlyScroll"] boolValue];
     BOOL horizontal=scroll && ![kind isEqualToString:@"webView"] &&
@@ -455,6 +497,7 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
                 : [kind isEqualToString:@"webView"]
                 ? @[ @"SCROLL_TOP_DOWN", @"SCROLL_BOTTOM_UP", @"SCROLL_LEFT_RIGHT", @"SCROLL_RIGHT_LEFT" ]
                 : @[ @"SCROLL_TOP_DOWN", @"SCROLL_BOTTOM_UP" ],
+            @"selected":@([n[@"selected"] boolValue]),
             @"clickable" : @(click)
         } mutableCopy];
         if (tab && click && [tab[@"fullyVisible"] boolValue]) {
@@ -463,7 +506,25 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
             candidate[@"navigationSelected"] = @([n[@"selected"] boolValue]);
             candidate[@"navigationNativeBottomBar"] = tab[@"nativeBottomBar"];
         }
+        if (scroll && ![kind isEqual:@"webView"]) {
+            // Child geometry is positive evidence only. Virtualized lists can
+            // expose no offscreen children even though they really do scroll.
+            NSMutableSet *overflow=[NSMutableSet set];
+            for (NSDictionary *child in n[@"children"]) {
+                NSArray *f=child[@"frame"];
+                if (!numbers(f) || [f[2] doubleValue]<=0 || [f[3] doubleValue]<=0) continue;
+                double x=[f[0] doubleValue], y=[f[1] doubleValue];
+                if (x<l-2) [overflow addObject:@"SCROLL_LEFT_RIGHT"];
+                if (x+[f[2] doubleValue]>r+2) [overflow addObject:@"SCROLL_RIGHT_LEFT"];
+                if (y<t-2) [overflow addObject:@"SCROLL_TOP_DOWN"];
+                if (y+[f[3] doubleValue]>b+2) [overflow addObject:@"SCROLL_BOTTOM_UP"];
+            }
+            if (overflow.count) candidate[@"overflowDirections"]=[overflow.allObjects sortedArrayUsingSelector:@selector(compare:)];
+        }
         if (recordFamily && click && [kind isEqual:@"cell"]) candidate[@"recordFamilyToken"] = recordFamily;
+        if (click && [kind isEqual:@"button"] && [ident isEqual:@"BackButton"] &&
+            l-[screen[0] doubleValue]<=24 && t-[screen[1] doubleValue]<=105 && r-l<=120 && b-t<=64)
+            candidate[@"navigationHeaderDismiss"]=@YES;
         if (sheetDismiss && click && [kind isEqual:@"button"]) candidate[@"navigationSheetDismiss"] = @YES;
         [candidates addObject:candidate];
     }
@@ -476,13 +537,25 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
             [frame[2] doubleValue] >= ([screen[2] doubleValue]-[screen[0] doubleValue]) * .75) headerChildren = children;
         NSArray *childHeader = [kind isEqual:@"other"] && !label.length ? headerChildren : nil;
         NSMutableDictionary *rowCounts = [NSMutableDictionary dictionary];
+        NSArray *childClip=clipsChildren && valid ? @[@(l),@(t),@(r),@(b)] : clip;
         BOOL nativeList = [@[@"table",@"collectionView"] containsObject:kind];
         if (nativeList) for (NSDictionary *child in children) {
             NSString *shape = recordRowShape(child,n);
             if (shape) rowCounts[shape] = @([rowCounts[shape] unsignedIntegerValue]+1);
         }
+        NSDictionary *front=nil;
+        if (!nativeList && enabled && !insideWeb) for (NSDictionary *child in children) {
+            if (dismissalShield(child,screen)) {
+                if (front) { front=nil; break; }
+                front=child;
+            }
+        }
+        BOOL shieldContainer=dismissalShield(n,screen);
         NSUInteger i = 0;
         for (NSDictionary *child in children) {
+            // Never dispatch at the center of a transparent full-size control.
+            if ((shieldContainer && i==0) || (front && child!=front && [child[@"frame"] isEqual:front[@"frame"]] &&
+                [child[@"kind"] isEqual:@"other"])) { ++i; continue; }
             NSDictionary *childTabs = (!inheritedTabs || [kind isEqual:@"other"]) ? tabs : nil;
             NSString *shape = nativeList ? recordRowShape(child,n) : nil;
             NSString *family = shape && [rowCounts[shape] unsignedIntegerValue]>=3 ?
@@ -491,27 +564,48 @@ static void walk(NSDictionary *n, NSString *path, NSArray *screen, NSString *bun
             // stale frames all collapse into the visible top-left of the list.
             // Require the real row to intersect the list viewport before any
             // of its descendants can be offered as live actions.
-            BOOL childEnabled = enabled;
+            // A button's own title is not a second independently tappable control.
+            BOOL titleChild = [kind isEqual:@"button"] && [child[@"kind"] isEqual:@"staticText"] &&
+                label.length && [str(child[@"label"]) isEqual:label];
+            BOOL childEnabled = enabled && !mediaGrid && !titleChild;
             if (nativeList && [child[@"kind"] isEqual:@"cell"] && numbers(child[@"frame"])) {
                 NSArray *f = child[@"frame"];
                 double x=[f[0] doubleValue], y=[f[1] doubleValue];
                 childEnabled = childEnabled && valid && [f[2] doubleValue]>0 && [f[3] doubleValue]>0 &&
                     fmin(x+[f[2] doubleValue],r)>fmax(x,l) && fmin(y+[f[3] doubleValue],b)>fmax(y,t);
             }
-            walk(child, [path stringByAppendingFormat:@"/%lu", (unsigned long)i++], screen, bundle, xml,
-                 structure, candidates, count, childEnabled, clickRegions, liveCounts, headerBack(child, children, screen, childHeader), insideWeb || [kind isEqual:@"webView"], scrollRegions, childTabs, family, sheetHeaderDismiss(child,n,screen), childHeader);
+            walk(child, [path stringByAppendingFormat:@"/%lu", (unsigned long)i++], screen, childClip, bundle, xml,
+                 structure, candidates, count, childEnabled, clickRegions, liveCounts, headerBack(child, children, screen, childHeader), insideWeb || [kind isEqual:@"webView"], scrollRegions, childTabs, family, sheetHeaderDismiss(child,n,screen), childHeader, captureSurface);
         }
     }
     [xml appendString:@"</node>"];
     [structure appendString:@")"];
 }
-static void activityHeaders(NSDictionary *node, NSArray *viewport, NSMutableSet *titles) {
+static void layoutBackHints(NSDictionary *node, NSArray *screen, double titleCenter,
+                            NSMutableOrderedSet *hints) {
+    if (node[@"enabled"] && ![node[@"enabled"] boolValue]) return;
+    NSArray *f = node[@"frame"];
+    if (numbers(f) && [node[@"kind"] isEqual:@"other"] &&
+        !str(node[@"label"]).length && !str(node[@"identifier"]).length) {
+        double x=[f[0] doubleValue], y=[f[1] doubleValue];
+        double w=[f[2] doubleValue], h=[f[3] doubleValue], cy=y+h/2;
+        double left=[screen[0] doubleValue], top=[screen[1] doubleValue];
+        if (x>=left && x-left<=16 && y-top>=20 && y-top<=100 &&
+            w>=32 && w<=56 && h>=32 && h<=56 && fabs(w-h)<=12 && fabs(cy-titleCenter)<=12) {
+            double cx=x+w/2;
+            [hints addObject:@{@"originalBounds":@[@(x),@(y),@(x+w),@(y+h)],
+                               @"backChevronBounds":@[@(cx-10),@(cy-10),@(cx+10),@(cy+10)]}];
+        }
+    }
+    for (NSDictionary *child in node[@"children"]) layoutBackHints(child,screen,titleCenter,hints);
+}
+static void activityHeaders(NSDictionary *node, NSArray *viewport, NSMutableDictionary *titles) {
     if (![node isKindOfClass:NSDictionary.class] || !numbers(viewport)) return;
     NSArray *f=node[@"frame"];NSString *label=str(node[@"label"]);
     if (numbers(f) && [str(node[@"kind"]) isEqual:@"staticText"] && label.length &&
         [f[1] doubleValue]>=20 && [f[1] doubleValue]<100 && [f[2] doubleValue]>0 && [f[3] doubleValue]>0 && [f[3] doubleValue]<=60 &&
         fabs([f[0] doubleValue]+[f[2] doubleValue]/2-[viewport[0] doubleValue]-[viewport[2] doubleValue]/2)<24)
-        [titles addObject:label];
+        titles[label] = @([f[1] doubleValue]+[f[3] doubleValue]/2);
     for (NSDictionary *child in node[@"children"]) activityHeaders(child,viewport,titles);
 }
 static BOOL dismissLabelMatchesTitle(NSString *label, NSString *title) {
@@ -545,7 +639,12 @@ static BOOL headerDismissesTitle(NSDictionary *candidate, NSString *title, NSArr
         [b[0] doubleValue]<[screen[0] doubleValue] || [b[0] doubleValue]-[screen[0] doubleValue]>24 ||
         [b[1] doubleValue]-[screen[1] doubleValue]<20 || [b[1] doubleValue]-[screen[1] doubleValue]>100 ||
         [b[2] doubleValue]-[b[0] doubleValue]>100 || [b[3] doubleValue]-[b[1] doubleValue]>60) return NO;
-    return dismissLabelMatchesTitle(str(candidate[@"label"]),title);
+    NSString *label = str(candidate[@"label"]);
+    BOOL compact = [b[2] doubleValue] - [b[0] doubleValue] <= 60;
+    NSString *lower = label.lowercaseString;
+    BOOL backLabel = [lower isEqual:@"back"] || [lower hasSuffix:@" back"] ||
+        [label isEqual:@"返回"] || [label hasSuffix:@"返回"] || [label isEqual:@"后退"];
+    return (compact && backLabel) || dismissLabelMatchesTitle(label,title);
 }
 static void selectedTabs(NSDictionary *node, NSArray *viewport, NSMutableSet *tabs) {
     if(![node isKindOfClass:NSDictionary.class] || !numbers(viewport))return;
@@ -614,8 +713,8 @@ static void selectedTabs(NSDictionary *node, NSArray *viewport, NSMutableSet *ta
             screen = @[ @(x), @(y), @(x + w), @(y + h) ];
     }
     NSMutableDictionary *liveCounts = [NSMutableDictionary dictionary];
-    walk(snapshot, @"0", screen, str(bundleID), xml, structure, candidates, &count, YES,
-         [NSMutableDictionary dictionary], liveCounts, NO, NO, [NSMutableSet set], nil, nil, NO, nil);
+    walk(snapshot, @"0", screen, screen, str(bundleID), xml, structure, candidates, &count, YES,
+         [NSMutableDictionary dictionary], liveCounts, NO, NO, [NSMutableSet set], nil, nil, NO, nil, FBCaptureSurface(snapshot));
     for (NSUInteger i=0; i<candidates.count; i++) {
         NSMutableDictionary *candidate = [candidates[i] mutableCopy];
         candidate[@"liveMatchCount"] = liveCounts[candidate[@"liveIdentity"]] ?: @1;
@@ -630,32 +729,80 @@ static void selectedTabs(NSDictionary *node, NSArray *viewport, NSMutableSet *ta
         hash ^= bytes[i];
         hash *= 1099511628211ULL;
     }
-    NSMutableSet *headers=[NSMutableSet set];activityHeaders(snapshot,[snapshot isKindOfClass:NSDictionary.class]?snapshot[@"frame"]:nil,headers);
+    NSMutableDictionary *headers=[NSMutableDictionary dictionary];activityHeaders(snapshot,[snapshot isKindOfClass:NSDictionary.class]?snapshot[@"frame"]:nil,headers);
     if(headers.count==1) for(NSUInteger i=0;i<candidates.count;i++) {
         NSDictionary *candidate=candidates[i];
-        if(headerDismissesTitle(candidate,headers.anyObject,screen)) {
+        if ([candidate[@"role"] isEqual:@"staticText"] && [candidate[@"recognition"] isEqual:@"inferred_label"] &&
+            [candidate[@"label"] isEqual:headers.allKeys.firstObject] && ![candidate[@"identifier"] length] &&
+            fabs(([candidate[@"bounds"][1] doubleValue]+[candidate[@"bounds"][3] doubleValue])/2 -
+                 [headers.allValues.firstObject doubleValue]) < 2) {
+            NSMutableDictionary *title=[candidate mutableCopy];
+            title[@"staticHeader"]=@YES;
+            candidates[i]=title;
+        }
+        if(headerDismissesTitle(candidate,headers.allKeys.firstObject,screen)) {
             NSMutableDictionary *marked=[candidate mutableCopy]; marked[@"navigationHeaderDismiss"]=@YES; candidates[i]=marked;
+        } else if ([candidate[@"role"] isEqual:@"button"] && [candidate[@"clickable"] boolValue] &&
+                   !str(candidate[@"label"]).length && !str(candidate[@"identifier"]).length) {
+            NSArray *b = candidate[@"originalBounds"];
+            double x=[b[0] doubleValue], y=[b[1] doubleValue];
+            double width=[b[2] doubleValue]-x, height=[b[3] doubleValue]-y;
+            if (x >= [screen[0] doubleValue] && x-[screen[0] doubleValue] <= 24 &&
+                y-[screen[1] doubleValue] >= 20 && y-[screen[1] doubleValue] <= 100 &&
+                width >= 44 && width <= ([screen[2] doubleValue]-[screen[0] doubleValue]) * .36 &&
+                height >= 32 && height <= 64) {
+                double cy = y + height/2;
+                NSMutableDictionary *marked = [candidate mutableCopy];
+                marked[@"backChevronBounds"] = @[@(x), @(cy-10), @(x+20), @(cy+10)];
+                candidates[i] = marked;
+            }
         }
     }
     NSMutableSet *tabs=[NSMutableSet set];selectedTabs(snapshot,[snapshot isKindOfClass:NSDictionary.class]?snapshot[@"frame"]:nil,tabs);
-    NSString *activityKey=headers.count==1 ? [NSString stringWithFormat:@"%@/header/%@",str(bundleID),headers.anyObject] :
+    NSString *activityKey=headers.count==1 ? [NSString stringWithFormat:@"%@/header/%@",str(bundleID),headers.allKeys.firstObject] :
         tabs.count==1 ? [NSString stringWithFormat:@"%@/tab/%@",str(bundleID),tabs.anyObject] :
         [NSString stringWithFormat:@"ios-source-%016llx",(unsigned long long)hash];
     NSDictionary *identity = projection(activityKey, candidates);
     NSMutableArray *sheetDismissHints=[NSMutableArray array];
     collectSheetDismissHints(snapshot,screen,sheetDismissHints);
+    NSMutableOrderedSet *layoutHints = [NSMutableOrderedSet orderedSet];
+    if (headers.count == 1 && screen.count == 4)
+        layoutBackHints(snapshot, screen, [headers.allValues.firstObject doubleValue], layoutHints);
     return @{
         @"structureToken":identity[@"structureToken"], @"instanceToken":identity[@"instanceToken"],
-        @"headerToken":headers.count == 1 ? token(normalizedValue(headers.anyObject)) : @"",
+        @"headerToken":headers.count == 1 ? token(normalizedValue(headers.allKeys.firstObject)) : @"",
         @"activityKey":activityKey,
         @"xml" : xml,
         @"pageKey" : [NSString stringWithFormat:@"ios-source-%016llx", (unsigned long long)hash],
         @"candidates" : candidates,
         @"sheetDismissHints":sheetDismissHints,
+        @"layoutBackHints":layoutHints.array,
         @"escapeGesture" : drawerExitGesture(snapshot, screen) ?:
             (candidates.count == 0 && containsCounter(snapshot) ? @"preview_tap" : @"edge_back"),
         @"nodeCount" : @(count)
     };
+}
++ (NSArray<NSDictionary *> *)scopedHeaderReturnTargets:(NSArray<NSDictionary *> *)candidates {
+    NSMutableArray *targets = [NSMutableArray array];
+    for (NSDictionary *candidate in candidates) {
+        if (![candidate[@"navigationHeaderDismiss"] boolValue]) continue;
+        if ([candidate[@"liveMatchCount"] unsignedIntegerValue] != 1 ||
+            !numbers(candidate[@"originalBounds"]) || targets.count == 2) return @[];
+        [targets addObject:candidate];
+    }
+    if (targets.count != 2) return targets;
+    NSDictionary *first = targets[0], *second = targets[1];
+    if (![first[@"label"] isEqual:second[@"label"]] ||
+        ![str(first[@"identifier"]) isEqual:str(second[@"identifier"])]) return @[];
+    NSArray *a = first[@"originalBounds"], *b = second[@"originalBounds"];
+    if ([a isEqual:b]) return @[];
+    BOOL aContainsB = YES, bContainsA = YES;
+    for (NSUInteger i = 0; i < 4; i++) {
+        double delta = [a[i] doubleValue] - [b[i] doubleValue];
+        aContainsB &= i < 2 ? delta <= 0 : delta >= 0;
+        bContainsA &= i < 2 ? delta >= 0 : delta <= 0;
+    }
+    return aContainsB ? @[first, second] : bContainsA ? @[second, first] : @[];
 }
 + (NSDictionary *)targetForAction:(NSDictionary *)action candidates:(NSArray<NSDictionary *> *)candidates {
     if (![action isKindOfClass:NSDictionary.class] || !numbers(action[@"pos"]) ||

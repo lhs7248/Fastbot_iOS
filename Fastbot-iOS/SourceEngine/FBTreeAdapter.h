@@ -8,6 +8,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (nullable NSDictionary *)targetForAction:(NSDictionary *)action candidates:(NSArray<NSDictionary *> *)candidates;
 + (nullable NSDictionary *)uniqueLiveTargetForCandidates:(NSArray<NSDictionary *> *)candidates lookup:(NSDictionary * (^)(NSDictionary *candidate))lookup;
 + (nullable NSDictionary *)uniqueLiveTargetForCandidates:(NSArray<NSDictionary *> *)candidates lookup:(NSDictionary * (^)(NSDictionary *candidate))lookup diagnostics:(NSMutableDictionary *)diagnostics;
++ (NSArray<NSDictionary *> *)scopedHeaderReturnTargets:(NSArray<NSDictionary *> *)candidates;
 + (NSPredicate *)livePredicateForTarget:(NSDictionary *)target;
 + (BOOL)target:(NSDictionary *)target matchesLiveBounds:(NSArray<NSNumber *> *)bounds;
 @end

@@ -4,6 +4,17 @@ from pathlib import Path
 import report
 
 class HumanReportTests(unittest.TestCase):
+    def test_runtime_overlay_is_distinct_from_log_and_crash(self):
+        import json
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            (root/'run-summary.json').write_text(json.dumps(dict(exitCode=5,
+                exploration=dict(completed=False,stopReason='app_runtime_error_overlay'))))
+            report.generate_report(root)
+            page=(root/'performance-detail.html').read_text()
+            self.assertIn('【应用运行时异常】',page)
+            self.assertNotIn('本轮未捕获到 JS 异常',page)
+
     def test_missing_data_is_not_presented_as_zero_or_healthy(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)

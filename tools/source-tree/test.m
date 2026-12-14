@@ -3,6 +3,14 @@
 static void check(BOOL condition, NSString *message) { if (!condition) { NSLog(@"FAIL: %@",message); exit(1); } }
 static NSDictionary *node(NSString *kind, NSArray *frame, NSDictionary *extra) { NSMutableDictionary *n=[@{@"kind":kind,@"type":@1,@"frame":frame,@"enabled":@YES} mutableCopy]; [n addEntriesFromDictionary:extra?:@{}]; return n; }
 int main(void) { @autoreleasepool {
+ NSDictionary *scopePage=[FBTreeAdapter pageFromSnapshot:node(@"other",@[@0,@0,@390,@844],@{@"children":@[
+   node(@"scrollView",@[@0,@100,@300,@200],@{@"children":@[
+     node(@"other",@[@0,@0,@300,@700],@{@"children":@[
+       node(@"button",@[@20,@400,@80,@44],@{@"label":@"Outside"}),
+       node(@"button",@[@20,@110,@80,@44],@{@"label":@"Inside"}),
+       node(@"button",@[@20,@170,@80,@44],@{@"label":@"提交"})]})]})]}) bundleID:@"app"];
+ NSArray *names=[scopePage[@"candidates"] valueForKey:@"label"];
+ check([names containsObject:@"Inside"] && ![names containsObject:@"Outside"] && ![names containsObject:@"提交"],@"nested clips and unsafe controls");
  NSDictionary *cancellation=[FBTreeAdapter pageFromSnapshot:node(@"other",@[@0,@0,@390,@844],@{@"children":@[
      node(@"button",@[@20,@100,@120,@44],@{@"label":@"去注销"}),
      node(@"button",@[@20,@160,@120,@44],@{@"label":@"注销实名"}),

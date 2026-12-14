@@ -115,6 +115,13 @@ class SampleCadence:
 
     def select(self, row):
         elapsed = row['elapsedSeconds']
+        # DVT often alternates 330 and 670 ms. Discarding the frame at
+        # t=0.94 then marking t=1 missing before 1.61 loses real evidence.
+        # Keep the raw short-cadence stream. The report independently checks
+        # whole memory slots and centered CPU slots, without interpolation.
+        if self.interval <= 1:
+            self.next_due = (math.floor(elapsed / self.interval + .5) + 1) * self.interval
+            return True
         due = elapsed >= self.next_due
         boundary = row['segmentId'] != self.segment
         cpu_status = row.get('cpu',{}).get('status')
@@ -138,10 +145,15 @@ class SampleCadence:
         return missed
 
 
+def source_interval(interval):
+    # Keep the DVT timer aligned with the observed ~500 ms process updates.
+    return interval / 2 if interval <= 1 else min(1, interval / 3)
+
+
 def build_command(pmd, udid, process, interval, raw_path):
     return [pmd, 'developer', 'dvt', 'sysmon', 'process', 'monitor', 'process',
             '--userspace', '--udid', udid, '--filter', 'name=' + process,
-            '--choose', 'last', '--keep-monitoring', '--interval', str(round(min(1, interval / 3) * 1000)),
+            '--choose', 'last', '--keep-monitoring', '--interval', str(round(source_interval(interval) * 1000)),
             '--output', str(raw_path)]
 
 
@@ -217,6 +229,10 @@ def main():
     if not lock_fds:parser.error('performance collector requires owned device lock')
     owner=json.loads(os.pread(lock_fds[0],4096,0))
     if owner.get('platform')!='ios' or owner.get('device')!=args.udid:parser.error('performance collector device lock mismatch')
+    # Only the supervised collector retains the ownership descriptor.
+    # Its detached sysmon subprocess may outlive a forced collector shutdown.
+    sysmon_env = dict(os.environ)
+    sysmon_env.pop('FASTBOT_DEVICE_LOCK_FD', None)
     args.out.mkdir(parents=True, exist_ok=True)
     raw_path = args.out/'raw-metrics.jsonl'
     raw_path.touch(exist_ok=False)
@@ -327,11 +343,12 @@ def main():
         try:
             child = subprocess.Popen(build_command(args.pmd, args.udid, args.process,
                                                     args.interval, raw_path),
-                                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True,pass_fds=lock_fds)
+                                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=sysmon_env)
             while not stopped.is_set() and time.monotonic() - start < args.seconds:
                 consume()
                 if capture_offset is not None:
-                    save_missing(elapsed_now())
+                    # A source frame may be waiting for the next file poll.
+                    save_missing(elapsed_now() - max(1.0,args.interval))
                 if child.poll() is not None:
                     if capture_offset is not None:
                         save({'timestamp': utc_now(), 'elapsedSeconds': elapsed_now(),
@@ -348,7 +365,7 @@ def main():
                     offset = 0
                     child = subprocess.Popen(build_command(args.pmd, args.udid, args.process,
                                                             args.interval, raw_path),
-                                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True,pass_fds=lock_fds)
+                                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=sysmon_env)
                 stopped.wait(min(.2, args.interval / 4))
         except (OSError, ValueError) as exc:
             terminal_failure = str(exc)
@@ -376,13 +393,16 @@ def main():
                         'warmupStartedAt': warmup_started_at, 'warmupSeconds': capture_offset,
                         'startedAt': started_at, 'endedAt': capture_end if capture_offset is not None else utc_now(), 'durationSeconds': capture_duration,
                         'shutdownSeconds': time.monotonic() - shutdown_started,
-                        'intervalSeconds': args.interval, 'sourceIntervalSeconds': min(1, args.interval / 3),
+                        'intervalSeconds': args.interval, 'sourceIntervalSeconds': source_interval(args.interval),
                         'validSamples': accepted, 'rawValidSamples': raw_valid,
                         'clockCorrections': clock_corrections, 'maxClockCorrectionSeconds': max_clock_correction,
                         'clockLeadToleranceSeconds': .050,
                         'collectorRetries': attempts, 'failure': terminal_failure,
                         'stopReason': 'stopped' if stopped.is_set() else 'failed' if terminal_failure else 'budget_elapsed'}
-            (args.out/'collector-summary.json').write_text(json.dumps(metadata, indent=2))
+            summary_path = args.out/'collector-summary.json'
+            pending_summary = summary_path.with_suffix('.json.tmp')
+            pending_summary.write_text(json.dumps(metadata, indent=2))
+            pending_summary.replace(summary_path)
     return 0 if accepted and terminal_failure is None else 1
 
 

@@ -10,6 +10,119 @@
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
+        NSString *expiredQuery=@"UI Automation Failure: Failed to no matches found for first query match sequence: `Descendants matching type Button` -> `Elements matching predicate 'label == close'`, given input App element pid: 1400";
+        NSCAssert(FBIsRecoverableActionIssue(expiredQuery,nil),@"expired query sequence");
+        NSCAssert(!FBIsRecoverableActionIssue(expiredQuery,@"process crashed"),@"fatal overrides stale");
+        NSCAssert(!FBIsRecoverableActionIssue(@"Failed to no matches found for first query match sequence: unknown",nil),@"unscoped query rejected");
+        NSString *barPath=NSProcessInfo.processInfo.environment[@"FASTBOT_UNSELECTED_BAR_REPLAY"];
+        if (barPath.length) {
+            NSData *data=[NSData dataWithContentsOfFile:barPath];
+            NSDictionary *snap=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil][@"snapshot"];
+            NSUInteger tabs=0;
+            for (NSDictionary *c in [FBTreeAdapter pageFromSnapshot:snap bundleID:@"replay"][@"candidates"]) {
+                if ([c[@"navigationNativeBottomBar"] boolValue]) ++tabs;
+                NSCAssert(![c[@"navigationSelected"] boolValue],@"no inferred selection");
+            }
+            NSCAssert(tabs==5,@"unselected native bar remains discoverable");
+        }
+        NSString *menuPath=NSProcessInfo.processInfo.environment[@"FASTBOT_MENU_REPLAY"];
+        if (menuPath.length) {
+            NSData *data=[NSData dataWithContentsOfFile:menuPath];
+            NSDictionary *snap=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil][@"snapshot"];
+            NSUInteger tabs=0,items=0;
+            for (NSDictionary *c in [FBTreeAdapter pageFromSnapshot:snap bundleID:@"replay"][@"candidates"]) {
+                NSCAssert([c[@"bounds"][1] doubleValue]>=415,@"background or shield exposed");
+                if (c[@"navigationTabID"]) ++tabs;
+                else if ([c[@"clickable"] boolValue]) ++items;
+            }
+            NSCAssert(tabs==5 && items>=4,@"menu and visible tabs remain reachable");
+        }
+        NSString *noticePath=NSProcessInfo.processInfo.environment[@"FASTBOT_NOTICE_REPLAY"];
+        if (noticePath.length) {
+            NSData *data=[NSData dataWithContentsOfFile:noticePath];
+            NSDictionary *snap=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil][@"snapshot"];
+            NSArray *items=[FBTreeAdapter pageFromSnapshot:snap bundleID:@"replay"][@"candidates"];
+            CGRect frame=CGRectMake(0,0,[snap[@"frame"][2] doubleValue],[snap[@"frame"][3] doubleValue]);
+            NSDictionary *choice=FBCenteredDismissal(items,frame,^BOOL(NSDictionary *c){return YES;});
+            NSCAssert([choice[@"label"] isEqual:@"稍后再读"],@"only defer on paired notice");
+            NSCAssert(!FBCenteredDismissal(items,frame,^BOOL(NSDictionary *c){return NO;}),@"covered defer blocked");
+        }
+        NSString *picker=NSProcessInfo.processInfo.environment[@"FASTBOT_PICKER_REPLAY"];
+        if (picker.length) {
+            NSData *data=[NSData dataWithContentsOfFile:picker];
+            NSDictionary *snapshot=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil][@"snapshot"];
+            BOOL back=NO;
+            for (NSDictionary *c in [FBTreeAdapter pageFromSnapshot:snapshot bundleID:@"replay"][@"candidates"]) {
+                NSCAssert(![c[@"role"] isEqual:@"cell"], @"no auto selection");
+                back |= [c[@"navigationHeaderDismiss"] boolValue];
+            }
+            NSCAssert(back,@"native back retained");
+        }
+        NSString *stem=NSProcessInfo.processInfo.environment[@"FASTBOT_SHEET_REPLAY"];
+        if (stem.length) {
+            NSData *data=[NSData dataWithContentsOfFile:[stem stringByAppendingPathExtension:@"json"]];
+            NSDictionary *snapshot=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil][@"snapshot"];
+            NSArray *hints=[FBTreeAdapter pageFromSnapshot:snapshot bundleID:@"replay"][@"sheetDismissHints"];
+            NSCAssert(hints.count==1,@"expected unique sheet hint");
+            NSURL *url=[NSURL fileURLWithPath:[stem stringByAppendingPathExtension:@"png"]];
+            CGImageSourceRef source=CGImageSourceCreateWithURL((__bridge CFURLRef)url,NULL);
+            NSCAssert(source,@"missing screenshot");
+            CGImageRef image=CGImageSourceCreateImageAtIndex(source,0,NULL);
+            NSArray *f=snapshot[@"frame"];
+            CGRect screen=CGRectMake([f[0] doubleValue],[f[1] doubleValue],[f[2] doubleValue],[f[3] doubleValue]);
+            NSCAssert(FBHasVisualCloseGlyph(image,screen,hints[0][@"bounds"]),@"unverified close glyph");
+            CGImageRelease(image);CFRelease(source);
+        }
+        NSString *headerReplay = NSProcessInfo.processInfo.environment[@"FASTBOT_HEADER_BACK_REPLAY"];
+        if (headerReplay.length) {
+            NSDictionary *snapshot = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:headerReplay] options:0 error:nil][@"snapshot"];
+            NSArray *candidates = [FBTreeAdapter pageFromSnapshot:snapshot bundleID:@"replay"][@"candidates"];
+            NSArray *targets = [FBTreeAdapter scopedHeaderReturnTargets:candidates];
+            NSCAssert(targets.count == 2, @"overlapping native representations resolve to one return location");
+            NSMutableArray *ambiguous = [targets mutableCopy];
+            NSMutableDictionary *separate = [targets.lastObject mutableCopy];
+            separate[@"originalBounds"] = @[@12,@120,@36,@144];
+            [ambiguous addObject:separate];
+            NSCAssert(![FBTreeAdapter scopedHeaderReturnTargets:ambiguous].count, @"separate buttons do not form one return location");
+        }
+        NSString *layoutReplay = NSProcessInfo.processInfo.environment[@"FASTBOT_LAYOUT_BACK_REPLAY"];
+        if (layoutReplay.length) {
+            NSDictionary *snapshot = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:layoutReplay] options:0 error:nil][@"snapshot"];
+            NSArray *hints = [FBTreeAdapter pageFromSnapshot:snapshot bundleID:@"replay"][@"layoutBackHints"];
+            NSCAssert(hints.count == 1, @"one header-aligned layout return hint");
+            NSString *png = [[layoutReplay stringByDeletingPathExtension] stringByAppendingPathExtension:@"png"];
+            CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:png], NULL);
+            CGImageRef image = CGImageSourceCreateImageAtIndex(source,0,NULL);
+            NSArray *f = snapshot[@"frame"];
+            CGPoint point;
+            NSCAssert(FBVisualBackTapPoint(image,CGRectMake([f[0] doubleValue],[f[1] doubleValue],[f[2] doubleValue],[f[3] doubleValue]),hints.firstObject,&point), @"layout-backed chevron verified");
+            CGImageRelease(image);
+            CFRelease(source);
+        }
+        NSString *backReplay = NSProcessInfo.processInfo.environment[@"FASTBOT_BACK_CHEVRON_REPLAY"];
+        if (backReplay.length) {
+            NSData *data = [NSData dataWithContentsOfFile:backReplay];
+            NSDictionary *snapshot = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil][@"snapshot"];
+            NSArray *candidates = [FBTreeAdapter pageFromSnapshot:snapshot bundleID:@"replay"][@"candidates"];
+            NSArray *hints = [candidates filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"backChevronBounds != nil"]];
+            NSCAssert(hints.count == 1, @"archived header exposes one visual back hint");
+            NSString *png = [[backReplay stringByDeletingPathExtension] stringByAppendingPathExtension:@"png"];
+            CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:png], NULL);
+            NSCAssert(source, @"archived back screenshot available");
+            CGImageRef image = CGImageSourceCreateImageAtIndex(source, 0, NULL);
+            NSArray *f = snapshot[@"frame"];
+            CGRect viewport = CGRectMake([f[0] doubleValue],[f[1] doubleValue],[f[2] doubleValue],[f[3] doubleValue]);
+            NSCAssert(FBHasVisualBackChevron(image,viewport,hints.firstObject[@"backChevronBounds"]),@"real back chevron is verified");
+            NSCAssert(!FBHasVisualBackChevron(image,viewport,@[@40,@77,@60,@97]),@"blank header space is not a back chevron");
+            CGPoint tap;
+            NSDictionary *hint = hints.firstObject;
+            NSCAssert(FBVisualBackTapPoint(image,viewport,hint,&tap),@"verified arrow inside matching control has a tap point");
+            NSMutableDictionary *stale = [hint mutableCopy];
+            stale[@"originalBounds"] = @[@40,@62,@169,@112];
+            NSCAssert(!FBVisualBackTapPoint(image,viewport,stale,&tap),@"arrow outside the native control cannot be tapped");
+            CGImageRelease(image);
+            CFRelease(source);
+        }
         NSDictionary *inner=@{@"kind":@"other",@"label":@"取消",@"frame":@[@50,@420,@140,@44],@"nativePath":@[@1,@0,@0]};
         NSDictionary *outside=@{@"kind":@"button",@"label":@"取消",@"frame":@[@50,@70,@140,@44],@"nativePath":@[@0]};
         NSDictionary *danger=@{@"kind":@"other",@"label":@"去注销",@"frame":@[@190,@420,@140,@44],@"nativePath":@[@1,@1,@0]};
@@ -42,14 +155,14 @@ int main(int argc, const char **argv) {
         NSCAssert(!FBShouldCaptureExitFailure(@"cycle",0,NO) && !FBShouldCaptureExitFailure(@"exit_limit",4,NO) && !FBShouldCaptureExitFailure(@"exit_loop",0,YES), @"failure evidence is bounded and deduplicated");
         NSCAssert(FBShouldCaptureModalFailure(0,NO) && FBShouldCaptureModalFailure(3,NO) && !FBShouldCaptureModalFailure(4,NO) && !FBShouldCaptureModalFailure(0,YES),@"modal failure evidence is independently bounded");
         CGColorSpaceRef glyphGray=CGColorSpaceCreateDeviceGray();
-        for(int shape=0;shape<3;shape++) {
+        for(int shape=0;shape<5;shape++) {
             unsigned char glyph[25][25];memset(glyph,245,sizeof(glyph));
             for(int i=2;i<23;i++)for(int j=2;j<23;j++) {
-                if((shape==0&&(abs(i-j)<=1||abs(i+j-24)<=1)) || (shape==1&&(abs(i-12)<=1||abs(j-12)<=1)) || (shape==2&&abs(i-j)<=1))glyph[i][j]=40;
+                if(((shape==0 || (shape==3 && i>=6 && i<=18) || (shape==4 && i>=8 && i<=16))&&(abs(i-j)<=1||abs(i+j-24)<=1)) || (shape==1&&(abs(i-12)<=1||abs(j-12)<=1)) || (shape==2&&abs(i-j)<=1))glyph[i][j]=40;
             }
             CGContextRef ctx=CGBitmapContextCreate(glyph,25,25,8,25,glyphGray,(CGBitmapInfo)kCGImageAlphaNone);
             CGImageRef image=CGBitmapContextCreateImage(ctx);
-            NSCAssert(FBHasVisualCloseGlyph(image,CGRectMake(0,0,25,25),@[@0,@0,@25,@25])==(shape==0),@"only crossed diagonals are close glyph evidence");
+            NSCAssert(FBHasVisualCloseGlyph(image,CGRectMake(0,0,25,25),@[@0,@0,@25,@25])==(shape==0||shape==3),@"only crossed diagonals are close glyph evidence");
             CGImageRelease(image);CGContextRelease(ctx);
         }
         CGColorSpaceRelease(glyphGray);
@@ -68,6 +181,15 @@ int main(int argc, const char **argv) {
             NSCAssert(!FBHasVisualCloseGlyph(image,viewport,@[@410,@350,@427,@367]),@"unrelated icon is not a close glyph");
             CGImageRelease(image);CFRelease(source);
         }
+        NSArray *notice=@[@"自动填充不可用",@"若要自动填充密码，请在设置中为一个或多个App启用自动填充。"];
+        NSCAssert(!FBAutofillNotice(notice,@[@"好"]),@"partial alert");
+        NSCAssert([FBAutofillNotice(@[notice[0],@"若要自动填充密码，请在设置中为一个或多个 App 启用自动填充。"],@[@"好",@"打开自动填充与密码"]) isEqual:@"好"],@"spaced notice");
+        NSCAssert([FBAutofillNotice(@[notice[0],@"若要自动填充密码，请在“自动填充与密码”设置中打开“从至少一个 App 自动填充”。"],@[@"好",@"打开自动填充与密码"]) isEqual:@"好"],@"single provider notice");
+        NSArray *micText=@[@"允许“App”访问麦克风？"], *micButtons=@[@"不允许",@"允许"];
+        NSCAssert(FBMicrophonePrompt(@"allow",@"App",micText,micButtons) && !FBMicrophonePrompt(@"manual",@"App",micText,micButtons) && !FBMicrophonePrompt(@"allow",@"Other",micText,micButtons),@"microphone policy");
+        NSArray *noticeChoices=@[@"打开自动填充与密码",@"好"];
+        NSCAssert([FBAutofillNotice(notice,noticeChoices) isEqual:@"好"],@"exact informational acknowledgement");
+        NSCAssert(!FBAutofillNotice(@[@"注销"],noticeChoices) && !FBAutofillNotice(notice,@[@"好",@"注销"]),@"no generic OK");
         NSCAssert(FBSystemUpdateCredentialPrompt(@[@"输入密码以在今晚更新",@"稍后提醒我"]), @"system update passcode overlay");
         NSCAssert(FBSystemUpdateCredentialPrompt(@[@"Enter Passcode to Update Tonight",@"Remind Me Later"]), @"English update overlay");
         NSCAssert(!FBSystemUpdateCredentialPrompt(@[@"输入密码",@"登录"]), @"ordinary app sign-in is distinct");
@@ -79,6 +201,10 @@ int main(int argc, const char **argv) {
         NSCAssert(FBIsRecoverableActionIssue(@"Failed to no matches found for Elements matching predicate 'identifier == x'", @""), @"stale course");
         NSCAssert(FBIsRecoverableActionIssue(@"Failed to tap StaticText: No matches found", @""), @"stale text");
         NSString *missingSnapshot = @"Failed to get matching snapshot: No matches found for Elements matching predicate 'identifier == x'";
+        NSString *indexed=@"UI Automation Failure: Failed to get matching snapshot: No matches found for Element at index 2 from input {(StaticText, StaticText)}";
+        NSCAssert(FBIsRecoverableActionIssue(indexed,@""),@"expired alert index");
+        NSCAssert(!FBIsRecoverableActionIssue(indexed,@"Application crashed"),@"crash wins");
+        NSCAssert(!FBIsRecoverableActionIssue([indexed stringByReplacingOccurrencesOfString:@"index 2" withString:@"index invalid"],@""),@"malformed index");
         NSCAssert(FBIsRecoverableActionIssue(missingSnapshot,@""), @"stale matching snapshot");
         NSCAssert(FBIsRecoverableActionIssue([@"UI Automation Failure: " stringByAppendingString:missingSnapshot],@""), @"decorated stale matching snapshot");
         NSCAssert(!FBIsRecoverableActionIssue(missingSnapshot,@"Application crashed"), @"snapshot failure with crash is fatal");
@@ -97,6 +223,16 @@ int main(int argc, const char **argv) {
             NSException *fatal = [NSException exceptionWithName:interruption.name reason:reason userInfo:nil];
             NSCAssert(!FBMayResumeTargetInterruption(fatal, YES, NO, YES), @"fatal exception");
         }
+        NSDictionary *option=@{@"label":@"允许完全访问",@"frame":@"A"};
+        NSCAssert(FBPhotoButtonLabels(@[option,option]).count==1,@"same system button");
+        NSCAssert(FBPhotoButtonLabels(@[option,@{@"label":option[@"label"],@"frame":@"B"}]).count==2,@"distinct buttons");
+        NSString *request=@"允许“Sample”访问相机？";
+        NSArray *cameraPair=@[@"不允许",@"允许"];
+        NSCAssert([FBCameraAccessChoice(YES,@"allow",@"Sample",request,cameraPair) isEqual:@"允许"],@"system camera");
+        NSCAssert(!FBCameraAccessChoice(NO,@"allow",@"Sample",request,cameraPair),@"app imitation");
+        NSCAssert(!FBCameraAccessChoice(YES,@"manual",@"Sample",request,cameraPair),@"manual");
+        NSCAssert(!FBCameraAccessChoice(YES,@"allow",@"Other",request,cameraPair),@"other app");
+        NSCAssert(!FBCameraAccessChoice(YES,@"allow",@"Sample",@"允许“Sample”访问麦克风？",cameraPair),@"other permission");
         NSArray *choices = @[@"限制访问…", @"允许完全访问", @"不允许"];
         NSString *title = @"“Sample”想要完全访问你的照片图库";
         NSCAssert([FBPhotoAccessChoice(YES, @"full", @"Sample", title, choices) isEqual:@"允许完全访问"], @"system prompt");

@@ -1,0 +1,307 @@
+{
+  "snapshot": {
+    "kind": "application",
+    "type": 2,
+    "enabled": true,
+    "frame": [
+      0,
+      0,
+      390,
+      844
+    ],
+    "children": [
+      {
+        "nativePath": [
+          1,
+          0,
+          0,
+          0,
+          1,
+          1,
+          2
+        ],
+        "enabled": true,
+        "frame": [
+          80,
+          762,
+          74,
+          48
+        ],
+        "children": [],
+        "selected": false,
+        "identifier": "",
+        "label": "工作台",
+        "type": 9,
+        "kind": "button",
+        "value": ""
+      },
+      {
+        "nativePath": [
+          1,
+          0,
+          0,
+          0,
+          1,
+          1,
+          5
+        ],
+        "enabled": true,
+        "frame": [
+          314,
+          762,
+          74,
+          48
+        ],
+        "children": [],
+        "selected": true,
+        "identifier": "",
+        "label": "更多",
+        "type": 9,
+        "kind": "button",
+        "value": ""
+      },
+      {
+        "nativePath": [
+          1,
+          0,
+          0,
+          0,
+          2,
+          1,
+          0
+        ],
+        "enabled": true,
+        "frame": [
+          205,
+          521,
+          150,
+          208
+        ],
+        "children": [
+          {
+            "nativePath": [
+              1,
+              0,
+              0,
+              0,
+              2,
+              1,
+              0,
+              0
+            ],
+            "enabled": true,
+            "frame": [
+              205,
+              521,
+              150,
+              28
+            ],
+            "children": [
+              {
+                "nativePath": [
+                  1,
+                  0,
+                  0,
+                  0,
+                  2,
+                  1,
+                  0,
+                  0,
+                  0
+                ],
+                "enabled": true,
+                "frame": [
+                  249,
+                  525.3333333333334,
+                  32,
+                  19.33333333333337
+                ],
+                "children": [],
+                "selected": false,
+                "identifier": "",
+                "label": "日历",
+                "type": 48,
+                "kind": "staticText",
+                "value": ""
+              }
+            ],
+            "selected": false,
+            "identifier": "",
+            "label": "日历",
+            "type": 9,
+            "kind": "button",
+            "value": ""
+          },
+          {
+            "nativePath": [
+              1,
+              0,
+              0,
+              0,
+              2,
+              1,
+              0,
+              1
+            ],
+            "enabled": true,
+            "frame": [
+              205,
+              581,
+              150,
+              28
+            ],
+            "children": [
+              {
+                "nativePath": [
+                  1,
+                  0,
+                  0,
+                  0,
+                  2,
+                  1,
+                  0,
+                  1,
+                  0
+                ],
+                "enabled": true,
+                "frame": [
+                  249,
+                  585.3333333333334,
+                  63.666666666666686,
+                  19.33333333333337
+                ],
+                "children": [],
+                "selected": false,
+                "identifier": "",
+                "label": "视频会议",
+                "type": 48,
+                "kind": "staticText",
+                "value": ""
+              }
+            ],
+            "selected": false,
+            "identifier": "",
+            "label": "视频会议",
+            "type": 9,
+            "kind": "button",
+            "value": ""
+          },
+          {
+            "nativePath": [
+              1,
+              0,
+              0,
+              0,
+              2,
+              1,
+              0,
+              2
+            ],
+            "enabled": true,
+            "frame": [
+              205,
+              641,
+              150,
+              28
+            ],
+            "children": [
+              {
+                "nativePath": [
+                  1,
+                  0,
+                  0,
+                  0,
+                  2,
+                  1,
+                  0,
+                  2,
+                  0
+                ],
+                "enabled": true,
+                "frame": [
+                  249,
+                  645.3333333333333,
+                  47.666666666666686,
+                  19.33333333333337
+                ],
+                "children": [],
+                "selected": false,
+                "identifier": "",
+                "label": "知识库",
+                "type": 48,
+                "kind": "staticText",
+                "value": ""
+              }
+            ],
+            "selected": false,
+            "identifier": "",
+            "label": "知识库",
+            "type": 9,
+            "kind": "button",
+            "value": ""
+          },
+          {
+            "nativePath": [
+              1,
+              0,
+              0,
+              0,
+              2,
+              1,
+              0,
+              3
+            ],
+            "enabled": true,
+            "frame": [
+              205,
+              701,
+              150,
+              28
+            ],
+            "children": [
+              {
+                "nativePath": [
+                  1,
+                  0,
+                  0,
+                  0,
+                  2,
+                  1,
+                  0,
+                  3,
+                  0
+                ],
+                "enabled": true,
+                "frame": [
+                  249,
+                  705.3333333333334,
+                  47.666666666666686,
+                  19.33333333333337
+                ],
+                "children": [],
+                "selected": false,
+                "identifier": "",
+                "label": "通讯录",
+                "type": 48,
+                "kind": "staticText",
+                "value": ""
+              }
+            ],
+            "selected": false,
+            "identifier": "",
+            "label": "通讯录",
+            "type": 9,
+            "kind": "button",
+            "value": ""
+          }
+        ],
+        "selected": false,
+        "identifier": "",
+        "label": "",
+        "type": 1,
+        "kind": "other",
+        "value": ""
+      }
+    ]
+  }
+}

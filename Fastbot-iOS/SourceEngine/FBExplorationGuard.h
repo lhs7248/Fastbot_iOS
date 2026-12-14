@@ -3,7 +3,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface FBExplorationGuard : NSObject
 @property(nonatomic,copy,readonly) NSString *fingerprint;
 @property(nonatomic,readonly) NSUInteger noEffectCount;
-@property(nonatomic,readonly) NSUInteger progressCount;
+@property(nonatomic,readonly) NSUInteger progressCount, observedActionCount;
 @property(nonatomic,readonly) NSUInteger blockedCount;
 // Rejected selections that neither spend a fresh retry nor eliminate an action.
 @property(nonatomic,readonly) NSUInteger stalledRejectionCount;
@@ -30,6 +30,8 @@ NS_ASSUME_NONNULL_BEGIN
 // Scope exit decisions to complete foreground Monkey observations.
 @property(nonatomic, readonly) BOOL hasObservedParent;
 @property(nonatomic) BOOL nativePriorityEnabled;
+@property(nonatomic) BOOL adaptiveEnabled;
+@property(nonatomic, readonly) NSUInteger deferredRetryCount;
 - (BOOL)hasForwardActionForCandidates:(NSArray *)candidates;
 - (nullable NSArray *)exhaustedExitExclusionsForCandidates:(NSArray *)candidates;
 - (NSArray *)forwardSelectionExclusionsForCandidates:(NSArray *)candidates;
@@ -46,7 +48,13 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)confirmExhaustion:(BOOL)exhausted atTime:(NSTimeInterval)time context:(NSString *)context;
 // Reopen effective routes only after new context discovery and when this context has an exit.
 - (NSUInteger)beginNextPassForCandidates:(NSArray *)candidates canGoBack:(BOOL)canGoBack;
-// Cancel pending action and exhaustion confirmation before recovery; retain action blocks.
+// Only graph-confirmed scene changes qualify. YES indicates a sustained route reset.
+- (BOOL)observeConfirmedRoute:(NSString *)transition scene:(NSString *)scene atTime:(NSTimeInterval)now;
+- (void)observeRecoveryProgress:(NSString *)transition atTime:(NSTimeInterval)now;
+- (void)recordRecoveryAtTime:(NSTimeInterval)now;
+- (NSUInteger)recoveryFailuresAtTime:(NSTimeInterval)now;
+// Invalidate one interrupted dispatch without discarding the verified parent stack.
+- (void)discardInterruptedAction;
 - (void)clearPending;
 @end
 NS_ASSUME_NONNULL_END

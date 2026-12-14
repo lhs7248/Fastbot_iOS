@@ -320,7 +320,7 @@ def ios_acceptance(config, report, monitor, performance):
     exclusions = conjunction(source.get('exclusion_runtime_verified'),
         set(excluded) == set(expected) if labels(excluded) and labels(expected) else None,
         empty_list(source.get('executed_excluded_modules')))
-    code, monitor_code = r.get('exitCode'), r.get('monitorExitCode')
+    code, monitor_code = r.get('workloadExitCode', r.get('exitCode')), r.get('monitorExitCode')
     js_observation=conjunction(logs, empty_list(monitor.get('errors')),
                               True if quiet else state(monitor.get('status'), 'no_js_error_observed', ['js_error']),
                               monitor.get('exitCode') == 0 if type(monitor.get('exitCode')) is int else None,

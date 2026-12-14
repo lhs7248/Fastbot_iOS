@@ -15,6 +15,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from exploration_metrics import rows
+from exploration_admission import effective_duration
 
 
 def atomic_json(path, data):
@@ -43,7 +44,7 @@ def memory_path(root, settings):
     if not context or not settings.get('app_version'):
         return None
     key = [settings['bundle_id'], settings['app_version'], settings['exploration_policy'], settings['device'],
-           context, settings.get('photo_access', 'manual'), 2]
+           context, settings.get('photo_access', 'manual'), settings.get('camera_access','manual'), 3]
     return root/'.fastbot'/'exploration-memory'/(hashlib.sha256(json.dumps(key).encode()).hexdigest()+'.json')
 
 
@@ -160,9 +161,13 @@ def run_segments(root, directory, settings, env, execute):
         overall = overall or code
         report = json.loads((current/'run-summary.json').read_text())
         source = report.get('exploration', {})
-        actual = source.get('elapsedSeconds', 0)
+        actual = effective_duration(source) or 0
+        wall = source.get('elapsedSeconds',0)
+        if type(wall) not in (float,int) or not math.isfinite(wall) or wall<0:
+            wall=0
         if type(actual) not in (float,int) or not math.isfinite(actual) or actual < 0:
             actual = 0
+        actual = min(wall,actual)
         crash = confirmed_crash(report,current)
         if crash:
             # The app can die before the harness reports its last observation.
@@ -179,6 +184,9 @@ def run_segments(root, directory, settings, env, execute):
             native=report.get('nativeCrash',{}).get('status'), performance=report.get('acceptance',{}).get('performance'),
             coverage=report.get('explorationMetrics')))
         ledger['completed'] = ledger['effectiveSeconds'] >= requested
+        ledger['hadFailure'] = bool(overall)
+        ledger['passed'] = ledger['completed'] and not overall and source.get('completed') is True
+        ledger['remainingSeconds'] = max(0,requested-ledger['effectiveSeconds'])
         ledger['wallSeconds'] = time.monotonic()-start
         atomic_json(directory/'segments.json',ledger)
         save_memory(current,path,settings['sample_interval'])

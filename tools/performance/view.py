@@ -28,6 +28,8 @@ def render_report(run, monitor, collector, summary, issues, rows, root):
     warning = (summary.get('cpuRequired',True) and not cpu_ok) or summary['quality'] != 'ok' or not log_ok or issues['testOutcome'] != 'passed'
     if errors:
         title, conclusion = '发现异常', '捕获到 %d 条 JS 异常，请查看下方异常记录。' % len(errors)
+    elif issues['testOutcome'] == 'failed':
+        title, conclusion = '测试未通过', '请查看统一验收结果及下方证据。'
     elif warning:
         title, conclusion = '数据不完整', ('本轮未捕获到 JS 异常；' if log_ok else '运行日志不足，暂时无法判断 JS 异常；') + '请结合采样覆盖率和缺失时段查看结果。'
     else:
@@ -37,13 +39,16 @@ def render_report(run, monitor, collector, summary, issues, rows, root):
     elif summary['growthThresholds'] is None:
         conclusion += ' 尚未设置内存增长阈值，本报告不判定是否泄漏。'
     exploration_state=run.get('exploration',{})
-    if not errors and isinstance(exploration_state,dict) and exploration_state.get('completed') is False and exploration_state.get('stopReason') in ('no_progress_exhausted','consecutive_rejections'):
+    if not errors and isinstance(exploration_state,dict) and exploration_state.get('completed') is False and exploration_state.get('stopReason') in ('no_progress_exhausted','consecutive_rejections','regional_escape_exhausted','snapshot_capacity_exhausted'):
         title='探索受阻'
         conclusion='可用操作耗尽或目标持续无法执行，已停止重复操作。报告保留本轮证据；本轮没有完成计划时长，不代表稳定性测试通过。'
     if not errors and isinstance(exploration_state,dict):
         if exploration_state.get('evidenceStatus') in ('recovered_partial','unavailable'):
             title='探索记录不完整'
             conclusion='已生成失败报告，但探索记录未全部取回；请查看探索效果和导出诊断，不能将本轮记为通过。'
+        elif exploration_state.get('stopReason') == 'app_runtime_error_overlay':
+            title='应用运行时异常'
+            conclusion='页面出现运行时错误提示，探索提前停止。请核对现场和客户端日志。'
         elif exploration_state.get('stopReason') == 'validation_stop':
             title='主动停止验证'
             conclusion='本轮主动触发停止，以验证失败收尾；不是一次真实 JS 异常，测试按未完成记录。'
@@ -56,6 +61,8 @@ def render_report(run, monitor, collector, summary, issues, rows, root):
         title,conclusion='数据不完整','原生崩溃证据未完成，不能判定本轮稳定性通过。'
     elif run.get('exitCode',0)!=0 and title=='测试已完成':
         title,conclusion='测试未通过','本轮运行或验收未通过，请查看统一验收结果。'
+    if title=='测试已完成' and (run.get('explorationAdmission') or {}).get('stagePassed') is False:
+        title,conclusion='探索阶段未通过','运行已结束，探索指标未达到本阶段要求。'
     native_count=sum(e.get('category')=='native_crash' for e in native_findings)
     termination_count=sum(e.get('category')=='os_termination' for e in native_findings)
     jetsam_count=sum(e.get('category')=='jetsam_kill' for e in native_findings)
@@ -116,8 +123,35 @@ def render_report(run, monitor, collector, summary, issues, rows, root):
                '恢复次数 '+observed('recoveries')]
         if exploration.get('observedContextCount') is not None:
             parts += ['控件树上下文 '+observed('observedContextCount'), '返回已有上下文 '+observed('revisitedContextTransitions')+' 次', '连续无变化最长 '+observed('maxConsecutiveNoEffect')+' 次', '有效路径回访轮次 '+observed('explorationPassCount')]
-        reason={'no_progress_exhausted':'候选动作耗尽，已停止重复操作',
+        metrics=run.get('explorationMetrics') or {}
+        interaction=metrics.get('interaction') or {}
+        for key,metric_label in [('loopRatio','循环动作'),('invalidRatio','无效动作')]:
+            if type(metrics.get(key)) in (int,float):
+                parts.append(metric_label+' %.1f%%'%(100*metrics[key]))
+        if 'effectiveSeconds' in exploration:
+            parts.append('有效运行 %.1f 秒，重启耗时 %.1f 秒'%(exploration['effectiveSeconds'],exploration.get('relaunchSeconds',0)))
+        if 'interactionStallSeconds' in exploration:
+            parts.append('已扣除长阻塞 %.2f 秒，启动 %.2f 秒，收尾 %.2f 秒' % (
+                exploration['interactionStallSeconds'],exploration.get('startupSeconds',0),
+                exploration.get('observationTailSeconds',0)))
+            parts.append('探索手势使用局部等待控制' if exploration.get('scopedInteractionOptions') else '探索手势使用 XCTest 默认等待')
+        if interaction.get('lookupP95Ms') is not None:
+            parts.append('实时查询 P95 %.1f 毫秒'%interaction['lookupP95Ms'])
+        notices=metrics.get('knownDevNotices') or {}
+        if notices:
+            parts.append('测试环境 grayRules.json 404 已确认关闭 %d 次，尝试关闭 %d 次' %
+                         (notices.get('cleared',0),notices.get('sent',0)))
+        admission=run.get('explorationAdmission') or {}
+        if admission:
+            parts.append('探索阶段检查通过' if admission.get('stagePassed') else '探索阶段未通过 '+', '.join(admission.get('failed',[])))
+        reason={'snapshot_capacity_exhausted':'页面规模连续超限，恢复额度已耗尽',
+                'regional_escape_exhausted':'区域脱困失败，已保留现场',
+                'no_progress_exhausted' :'候选动作耗尽，已停止重复操作',
                 'consecutive_rejections':'目标持续无法执行，已停止',
+                'app_runtime_error_overlay':'应用运行时错误弹层导致停测',
+                'modal_obstruction':'原生弹窗没有可验证的安全关闭操作',
+                'suspected_modal_obstruction':'页面遮挡持续存在',
+                'effective_duration_shortfall':'扣除恢复耗时后未达到目标时长',
                 'external_js_error':'因 JS 异常停止，已保存探索现场',
                 'js_error':'因 JS 异常停止，使用独立日志恢复探索记录',
                 'validation_stop':'主动停止收尾验证（非真实 JS 异常）',

@@ -236,11 +236,13 @@ static void increment(NSMutableDictionary *row, NSString *key) {
     self.sequence++;
     [self updateWindow];
     NSString *tab = nil;
+    NSUInteger selectedCount=0;
     for (NSDictionary *c in page[@"candidates"]) {
         if (!c[@"navigationTabID"]) continue;
         [self.tabs addObject:c[@"entryToken"]];
-        if ([c[@"navigationSelected"] boolValue]) tab = c[@"entryToken"];
+        if ([c[@"navigationSelected"] boolValue]) { ++selectedCount; tab = c[@"entryToken"]; }
     }
+    if (selectedCount>1) { tab=nil; [self invalidate]; }
     NSString *area = tab ?: self.region ?: page[@"structureToken"];
     if (![self.region isEqual:area]) {
         [self settleRegionAt:now loop:NO];
@@ -311,7 +313,7 @@ static void increment(NSMutableDictionary *row, NSString *key) {
                    [self.confirmedScenes containsObject:self.scene]));
     if (seen && [page[@"candidates"] count]) [self.confirmedScenes addObject:self.scene];
     self.confirmedEntry = nil;
-    [self settlePending:tab stable:stable newEntries:added];
+    [self settlePending:tab stable:stable newEntries:[page[@"localScrollUnchanged"] boolValue] ? 0 : added];
     self.recommendation = [self plan];
     return @{@"kind":@"frontier", @"observation":@(self.sequence), @"scene":self.scene, @"region":self.region,
              @"instance":page[@"instanceToken"], @"confirmedEntry":self.confirmedEntry ?: @"", @"added":@(added), @"addedFamilies":@(addedFamilies), @"clipped":@(clipped),
@@ -443,6 +445,12 @@ static void increment(NSMutableDictionary *row, NSString *key) {
         BOOL newTab = entry[@"tab"] && ![self.arrivals containsObject:entry[@"tab"]];
         double priority = historic + (anomaly ? 1000 : 0) + (novel ? 20 : 0) + (newTab ? 20 : 0) -
             [cost[source] doubleValue] - [entry[@"attempts"] doubleValue];
+        if (adaptive) {
+            double attempted=[entry[@"attempts"] doubleValue];
+            double execution=([entry[@"dispatched"] doubleValue]+1)/(attempted+2);
+            double arrival=([entry[@"arrivals"] doubleValue]+1)/([entry[@"dispatched"] doubleValue]+2);
+            priority += 4*(execution-.5) + 2*(arrival-.5);
+        }
         if (!group[@"target"] || priority > [group[@"priority"] doubleValue]) {
             group[@"priority"] = @(priority);
             group[@"target"] = key;

@@ -28,6 +28,11 @@ int main(void) {
         NSCAssert(![one[@"instanceToken"] isEqual:two[@"instanceToken"]], @"instances must differ");
         NSCAssert(![one[@"structureToken"] isEqual:page(@"Items 1",@"A",@"edit")[@"structureToken"]], @"different exits");
         NSCAssert(![one[@"structureToken"] isEqual:page(@"Reports",@"A",@"next")[@"structureToken"]], @"different headers");
+        FBExplorationGraph *ambiguousGraph=[[FBExplorationGraph alloc] initWithPolicy:@"adaptive" history:nil];
+        NSMutableDictionary *both=[root(@"a",NO) mutableCopy];
+        both[@"candidates"]=@[tab(@"a",YES,0),tab(@"b",YES,60)];
+        [ambiguousGraph observe:both blocked:@[] time:0];
+        NSCAssert([ambiguousGraph.summary[@"reachedTabs"] isEqual:@0],@"multiple selections cannot prove arrival");
         FBExplorationGraph *modules = [[FBExplorationGraph alloc] initWithPolicy:@"shadow" history:nil];
         NSMutableDictionary *moduleRoot = [root(@"a",NO) mutableCopy];
         NSDictionary *moduleEntry = @{@"entryToken":@"module",@"clickable":@YES,

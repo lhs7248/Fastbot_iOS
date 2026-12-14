@@ -23,3 +23,9 @@ clang -fobjc-arc -framework Foundation -framework ImageIO -framework CoreGraphic
 
 clang -fobjc-arc -framework Foundation -I "$ROOT/Fastbot-iOS/SourceEngine" "$ROOT/tools/source-guard/graph_test.m" "$ROOT/Fastbot-iOS/SourceEngine/FBExplorationGraph.m" "$ROOT/Fastbot-iOS/SourceEngine/FBTreeAdapter.m" -o "$BIN"
 "$BIN"
+
+clang -fobjc-arc -framework Foundation -I "$ROOT/Fastbot-iOS/SourceEngine" "$ROOT/tools/source-guard/interaction_test.m" -o "$BIN"
+"$BIN"
+
+clang -fobjc-arc -framework Foundation -I "$ROOT/Fastbot-iOS/SourceEngine" "$ROOT/tools/source-guard/clock_test.m" -o "$BIN"
+"$BIN"

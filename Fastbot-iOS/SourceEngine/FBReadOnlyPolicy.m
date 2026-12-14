@@ -107,6 +107,17 @@ static NSString *FBText(id value) { return [value isKindOfClass:NSString.class] 
     if(label.length){if(!labels[label])labels[label]=[NSMutableArray array];[labels[label] addObject:node];}
     for(NSDictionary *child in node[@"children"]) [self filterNodes:child into:labels];
 }
+- (BOOL)knownDevelopmentNotice:(NSDictionary *)snapshot environment:(NSDictionary *)env {
+    if (self.readOnly || ![env[@"FASTBOT_DEV_404"] isEqual:@"1"] ||
+        ![env[@"BUNDLEID"] isEqual:@"org.reactjs.native.example.xlb.test"]) return NO;
+    NSString *message=@"console.error: [globalContract] 获取版本信息失败: Error: fetch grayRules.json HTTP 404";
+    if (![[self runtimeErrorInSnapshot:snapshot] isEqual:message]) return NO;
+    NSMutableDictionary *labels=[NSMutableDictionary dictionary];
+    [self filterNodes:snapshot into:labels];
+    for (NSString *label in labels)
+        if ([label hasPrefix:@"console.error:"] && ![label isEqual:message]) return NO;
+    return [labels[message] count]==1;
+}
 - (NSString *)runtimeErrorInSnapshot:(NSDictionary *)snapshot {
     NSMutableDictionary *labels=[NSMutableDictionary dictionary];[self filterNodes:snapshot into:labels];
     for(NSString *name in @[@"Dismiss",@"Reload JS"]){

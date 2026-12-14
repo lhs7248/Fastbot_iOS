@@ -87,6 +87,7 @@ def summarize_cpu(rows,interval,duration):
         from collect import CpuTracker
     tracker=CpuTracker();good=[];bad=False;unsupported=missing=0;previous_time=None;segments=[]
     evidence=[]; boundary_warmups=0; current=None
+    anchor=None; device_span=0; jitter=0
     for row in rows:
         elapsed=row.get('elapsedSeconds');counters=row.get('cpuCounters')
         if isinstance(counters,dict):cpu=tracker.observe(counters);row['cpu']=cpu
@@ -95,8 +96,10 @@ def summarize_cpu(rows,interval,duration):
         identity=(row.get('pid'),row.get('segmentId'))
         valid_identity=all(type(value) is int and value>=0 for value in identity) and identity[0]>0
         time_valid=number(elapsed) and 0<=elapsed<=duration and (previous_time is None or elapsed>previous_time)
+        new_segment = False
         if valid_identity and time_valid and row.get('status')=='ok':
             if current is None or identity!=(current['pid'],current['segmentId']):
+                new_segment = True
                 if current is not None and status=='warmup': boundary_warmups+=1
                 current=dict(pid=identity[0],segmentId=identity[1],firstElapsedSeconds=elapsed,
                              lastElapsedSeconds=elapsed,baselineSeen=status=='warmup',validTimes=[],invalidSamples=0)
@@ -106,12 +109,25 @@ def summarize_cpu(rows,interval,duration):
             current['invalidSamples']+=1
         if status=='unsupported':unsupported+=1
         if not number(elapsed) or elapsed<0 or elapsed>duration or (previous_time is not None and elapsed<=previous_time):bad=True
+        if new_segment and time_valid:
+            anchor=elapsed
+            device_span=0
         if status=='ok':
             rate,span=cpu.get('percentOfCore'),cpu.get('intervalSeconds')
+            aligned=False
+            if number(span) and span>0 and anchor is not None and time_valid and previous_time is not None:
+                device_span+=span
+                # Only accept bounded transport jitter within a single process.
+                # Require both clocks to progress, never move samples across slots.
+                if (isinstance(counters,dict) and interval==1 and 0.2<=span<=1 and
+                    0.15<=elapsed-previous_time<=1.2 and abs(elapsed-anchor-device_span)<=.5 and
+                    abs(span-(elapsed-previous_time))<=.55):
+                    aligned=True
+                    jitter+=int(abs(span-(elapsed-previous_time))>.2)
             # procAge is the device clock. Host serialization timestamps cannot
             # manufacture coverage for a buffered sample outside this window.
             if (not number(rate) or rate<0 or not number(span) or span<=0 or previous_time is None
-                    or abs(span-(elapsed-previous_time))>max(.1,interval*.2)):
+                    or (not aligned and abs(span-(elapsed-previous_time))>max(.1,interval*.2))):
                 bad=True
                 if current is not None: current['invalidSamples']+=1
             else:
@@ -119,16 +135,14 @@ def summarize_cpu(rows,interval,duration):
                 if valid_identity and time_valid and current and row.get('status')=='ok': current['validTimes'].append(elapsed)
                 identity=(row.get('pid'),row.get('segmentId'))
                 if not segments or identity!=(segments[-1]['pid'],segments[-1]['segmentId']):segments.append({'pid':identity[0],'segmentId':identity[1]})
-        elif not(status=='warmup' and previous_time is None):
+        elif not (status == 'warmup' and new_segment and
+                  (previous_time is None or cpu.get('reason') == 'new_process_cpu_baseline')):
             bad=True
             if current is not None and (status!='warmup' or elapsed!=current['firstElapsedSeconds']):current['invalidSamples']+=1
         previous_time=elapsed if number(elapsed) else previous_time
     expected=max(1,math.floor(duration/interval))
     slots={int(round(t/interval)) for t,_ in good if 1<=round(t/interval)<=math.floor(duration/interval)}
     gap=max([b-a for a,b in zip([0]+[t for t,_ in good],[t for t,_ in good]+[duration])] or [duration])
-    status=('ok' if not bad and len(good)>=2 and len(slots)>=expected and gap<=interval*1.5
-            else 'unsupported' if rows and unsupported==len(rows) else 'missing' if not rows or missing==len(rows)
-            else 'incomplete' if good else 'unavailable')
     for segment in evidence:
         times=segment.pop('validTimes')
         start,end=segment['firstElapsedSeconds'],segment['lastElapsedSeconds']
@@ -136,7 +150,11 @@ def summarize_cpu(rows,interval,duration):
         segment.update(validIntervals=len(times),firstValidDelaySeconds=times[0]-start if times else None,
                        maxGapSeconds=maximum,quality=('complete' if segment['baselineSeen'] and times and not segment['invalidSamples'] and maximum<=interval*1.5
                        else 'baseline_only' if segment['baselineSeen'] and not times and not segment['invalidSamples'] and start==end else 'incomplete'))
-    return dict(quality=status,definition='one_core_100_percent',source='delta(cpuTotalUser+cpuTotalSystem)/delta(procAge), all nanoseconds',
+    status=('ok' if not bad and all(segment['quality']=='complete' for segment in evidence)
+            and len(good)>=2 and len(slots)>=expected and gap<=interval*1.5
+            else 'unsupported' if rows and unsupported==len(rows) else 'missing' if not rows or missing==len(rows)
+            else 'incomplete' if good else 'unavailable')
+    return dict(quality=status,boundedJitterIntervals=jitter,definition='one_core_100_percent',source='delta(cpuTotalUser+cpuTotalSystem)/delta(procAge), all nanoseconds',
                 expectedSampleCount=expected,validSampleCount=len(good),coverage=min(1,len(slots)/expected),maxGapSeconds=gap,
                 segments=segments,segmentEvidence=evidence,processBoundaryWarmups=boundary_warmups,
                 peakPercentOfCore=max([rate for _,rate in good],default=None),durationSeconds=duration)
@@ -168,17 +186,38 @@ def curves(rows, interval):
 
 def generate_report(results_dir):
     root=Path(results_dir); source=root/'performance/samples.jsonl'; rows=[]
+    truncated_tail = False
     if source.exists():
-        for i,line in enumerate(source.read_text(encoding='utf-8').splitlines(),1):
+        lines = source.read_bytes().splitlines(keepends=True)
+        for i, line in enumerate(lines, 1):
             if not line.strip(): continue
-            try: row=json.loads(line)
-            except ValueError as exc: raise ValueError('%s line %d: %s' % (source,i,exc)) from exc
+            try:
+                row = json.loads(line)
+            except (ValueError, UnicodeError) as exc:
+                if rows and i == len(lines) and not line.endswith(b'\n'):
+                    truncated_tail = True
+                    break
+                raise ValueError('%s line %d: %s' % (source,i,exc)) from exc
             if not isinstance(row,dict): raise ValueError('%s line %d: expected object' % (source,i))
             rows.append(row)
     run=read_json(root/'run-summary.json',{}); monitor=read_json(root/'monitor/report.json',{})
     if not isinstance(run,dict) or not isinstance(monitor,dict): raise ValueError('run summary and monitor report must be objects')
     collector=read_json(root/'performance/collector-summary.json',{})
     if not isinstance(collector,dict): raise ValueError('collector summary must be an object')
+    collector_exit = run.get('performanceCollectorExitCode')
+    failed_collector = type(collector_exit) is int and collector_exit != 0
+    missing_summary = not collector and (failed_collector or truncated_tail)
+    if missing_summary:
+        recorded = [row['elapsedSeconds'] for row in rows
+                    if number(row.get('elapsedSeconds')) and row['elapsedSeconds'] >= 0]
+        collector = dict(failure='collector_summary_missing')
+        if recorded:
+            collector.update(durationSeconds=max(recorded), durationSource='last_recorded_sample')
+    if truncated_tail:
+        collector.update(truncatedSampleTail=True)
+    if failed_collector:
+        collector['exitCode'] = collector_exit
+    incomplete_capture = failed_collector or truncated_tail or bool(collector.get('failure'))
     duration=collector.get('durationSeconds',run.get('durationSeconds'))
     capture=collector if collector.get('startedAt') and collector.get('endedAt') else run
     if duration is None and capture.get('startedAt') and capture.get('endedAt'):
@@ -190,7 +229,9 @@ def generate_report(results_dir):
     summary['cpu']=summarize_cpu(rows,summary['intervalSeconds'],summary['durationSeconds'])
     summary['cpuRequired']=run.get('cpuRequired',True)
     summary['measurementScope']='memory_and_cpu' if summary['cpuRequired'] else 'memory_only'
-    if collector.get('failure') and summary['quality']=='ok': summary['quality']='incomplete'
+    if incomplete_capture:
+        if summary['quality'] == 'ok': summary['quality'] = 'incomplete'
+        if summary['cpu']['quality'] == 'ok': summary['cpu']['quality'] = 'incomplete'
     summary['fullMetricsPassed']=summary['cpuRequired'] and summary['quality']=='ok' and summary['cpu']['quality']=='ok'
     errors=monitor.get('errors',[])
     if not isinstance(errors,list) or any(not isinstance(e,dict) for e in errors): raise ValueError('monitor errors must be an array of objects')
@@ -201,10 +242,13 @@ def generate_report(results_dir):
             if match: actions.append(dict(timestamp=datetime.strptime(match[1].replace('T',' '), '%Y-%m-%d %H:%M:%S.%f%z' if '.' in match[1] else '%Y-%m-%d %H:%M:%S%z').isoformat(),state=match[2],action=match[3]))
     monitor_exit=monitor.get('exitCode',run.get('monitorExitCode',run.get('exitCode')))
     log_quality='unavailable' if not monitor or not number(monitor.get('targetLogLines')) or monitor.get('targetLogLines',0)<=0 else ('ok' if monitor.get('deviceStreamReady') is True and ((monitor.get('status') in ('passed','ok','completed','no_js_error_observed') and monitor_exit==0) or (monitor.get('status')=='js_error' and monitor_exit==2)) else 'incomplete')
-    outcome='unknown' if monitor_exit is None else ('passed' if monitor_exit==0 else 'failed')
+    monitor_outcome = 'unknown' if monitor_exit is None else ('passed' if monitor_exit == 0 else 'failed')
+    verdict = (run.get('acceptance') or {}).get('tool_acceptance', {}).get('status')
+    exit_code = run.get('exitCode')
+    outcome = verdict or ('unknown' if exit_code is None else 'passed' if exit_code == 0 else 'failed')
     native=run.get('nativeCrash') if isinstance(run.get('nativeCrash'),dict) else {}
     native_findings=native.get('findings') if isinstance(native.get('findings'),list) else []
-    issues={'testOutcome':outcome,'logQuality':log_quality,
+    issues={'testOutcome':outcome,'monitorOutcome':monitor_outcome,'logQuality':log_quality,
             'cpuQuality':summary['cpu']['quality'],'memoryQuality':summary['quality'],'memoryRisk':summary['risk'],'nativeCrashStatus':native.get('status','not_evaluated'),'nativeFindings':native_findings,
             'errors':errors,'actions':actions,'pidRestarts':[s for i,s in enumerate(summary['segments']) if i and (s['pid'],s['segmentId'])!=(summary['segments'][i-1]['pid'],summary['segments'][i-1]['segmentId'])]}
     esc=lambda v:html.escape(str(v),quote=True)

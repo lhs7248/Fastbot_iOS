@@ -61,6 +61,14 @@ class MonkeyModeTests(unittest.TestCase):
         result = ios_acceptance(config, run, {**monitor, 'deviceStreamReady':False}, {'quality':'ok'})
         self.assertNotEqual(result['gates']['evidence']['status'], 'passed')
 
+    def test_evidence_failure_does_not_rewrite_workload_execution(self):
+        run = dict(exitCode=7, workloadExitCode=0, monitorExitCode=0,
+                   exploration=dict(completed=True, evidenceStatus='complete',
+                                    finalOutcomePending=True, finalSnapshotAvailable=True))
+        result = ios_acceptance(dict(monkey=True), run, {}, {})
+        self.assertEqual(result['gates']['execution']['status'], 'passed')
+        self.assertEqual(result['gates']['evidence']['status'], 'failed')
+
     def test_removed_project_mode_is_rejected(self):
         from run_fastbot import load_settings
         base = dict(device='phone', team='TEAM', bundle_id='different.app', process='different')

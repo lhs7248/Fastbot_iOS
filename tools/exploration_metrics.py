@@ -55,6 +55,8 @@ def action_results(events):
     def finish():
         nonlocal pending
         if pending is not None:
+            if pending['result']=='TRANSITION':
+                transitions.add(pending['verifiedEdge'])
             outcomes[pending['result']] += 1
             pending = None
     for event in events:
@@ -75,6 +77,14 @@ def action_results(events):
             if pending:
                 pending['result'] = 'INTERRUPTED' if kind != 'snapshot_rejected' else 'UNKNOWN'
                 finish()
+        elif kind == 'forward_feedback' and pending:
+            if event.get('accepted') is True and pending['result']=='TRANSITION':
+                continue
+            pending['result'] = {'no_change':'NO_CHANGE','interrupted':'INTERRUPTED',
+                                 'viewport_changed':'VIEWPORT_CHANGED','input_opened':'INPUT_OPENED',
+                                 'selection_changed':'SELECTION_CHANGED','tab_arrived':'TAB_ARRIVED','scene_changed':'SCENE_CHANGED'}.get(event.get('result'),'UNKNOWN')
+            if not event.get('accepted'):
+                finish()
         elif kind == 'action_effect' and pending:
             if (event.get('beforeFingerprint') and event.get('beforeFingerprint') == pending.get('beforeFingerprint')
                     and event.get('act') == pending.get('act') and pending['result'] == 'UNKNOWN'):
@@ -88,7 +98,7 @@ def action_results(events):
                     token = pending.get('structureToken')
                     if not token or parts[0].rsplit('/', 1)[-1] == token:
                         pending['result'] = 'TRANSITION'
-                        transitions.add((entry, scene))
+                        pending['verifiedEdge'] = (entry,scene)
     finish()
     return dict(outcomes=dict(outcomes), confirmedTransitions=len(transitions) if frontier_observed else None)
 
@@ -106,8 +116,12 @@ def measure(directory, summary):
     graph_samples = []
     graph_observations = recommendations = applied = applied_executed = 0
     decision_counts = collections.Counter()
+    notices=collections.Counter()
     visual_dismissals, recovery_reasons = collections.Counter(), collections.Counter()
     exit_outcomes = collections.Counter()
+    lookups, branches, feedback = (collections.Counter() for _ in range(3))
+    lookup_ms = []
+    deferred = forced = 0
     seconds = 0
     for event in events:
         kind = event.get('kind')
@@ -131,13 +145,18 @@ def measure(directory, summary):
                 exit_time = None
                 area, anchor_time = tab, seconds
                 tabs.add(tab)
+        elif kind == 'forward_feedback':
+            feedback[event.get('result', 'unknown')] += 1
         elif kind == 'recovery':
+            forced += 1
             recovery_reasons[event.get('reason') or 'unknown'] += 1
             exit_time = None
             if area is not None:
                 stays.append(seconds-anchor_time)
             area = anchor_time = None
             sequences.append([])
+        elif kind == 'known_dev_notice':
+            notices[event.get('result') or 'unknown'] += 1
         elif kind in ('visual_sheet_dismissal', 'visual_sheet_dismissal_observation'):
             visual_dismissals[event.get('result') or 'unknown'] += 1
         elif kind == 'exit_postcondition':
@@ -161,6 +180,18 @@ def measure(directory, summary):
                 exit_time = None
         elif kind == 'action':
             observed += 1
+            branches[event.get('selectionSource') or 'legacy'] += 1
+            deferred += event.get('deferredRetryCount',0)
+            diagnostic = event.get('targetResolution') or {}
+            cost = diagnostic.get('lookupMs')
+            if type(cost) in (int,float) and math.isfinite(cost) and cost >= 0:
+                lookup_ms.append(cost)
+            if not event.get('executed'):
+                reasons = {x.get('reason') for x in diagnostic.get('lookups',[]) if x.get('reason')}
+                reason = diagnostic.get('outcome') or event.get('reason') or 'unknown'
+                if reason == 'no_hittable_target' and len(reasons)==1:
+                    reason = next(iter(reasons))
+                lookups[reason] += 1
             if event.get('plannedStep'):
                 applied += 1
                 applied_executed += event.get('executed') is True
@@ -200,14 +231,24 @@ def measure(directory, summary):
                                  appliedSelections=applied, executedSelections=applied_executed,
                                  observationSampleCount=len(graph_samples),
                                  observationP95Ms=graph_samples[math.ceil(.95*len(graph_samples))-1] if graph_samples else None)
-    return dict(effectiveSeconds=elapsed, executed=executed, rejected=rejected, noEffect=unchanged,
+    lookup_ms.sort()
+    interaction = dict(selectionSources=dict(branches), rejectedByCause=dict(lookups),
+                       verifiedFeedback=dict(feedback), deferredCandidates=deferred,
+                       lookupCount=len(lookup_ms), lookupP95Ms=lookup_ms[math.ceil(len(lookup_ms)*.95)-1] if lookup_ms else None,
+                       forcedRecoveries=forced, observedExitArrivals=len(escapes),
+                       naturalExitGate=(max(stays)<=90 and not forced and summary.get('completed') is True
+                                        and summary.get('stopReason')=='time_budget' and exit_time is None) if stays else None)
+    active=summary.get('effectiveSeconds', elapsed)
+    if type(active) not in (int,float) or not math.isfinite(active) or active < 0 or active>elapsed:
+        active=0
+    return dict(interaction=interaction, wallSeconds=elapsed, effectiveSeconds=active, executed=executed, rejected=rejected, noEffect=unchanged,
                 unresolved=unknown, loops=loops, loopRatio=loops/executed if executed else None,
                 invalidRatio=(rejected+unchanged)/(rejected+effects) if rejected+effects else None,
-                actionsPerMinute=60*executed/elapsed if elapsed else None, restarts=summary.get('recoveries'),
+                actionsPerMinute=60*executed/active if active else None, restarts=summary.get('recoveries'),
                 coarseScenes=len(scenes), instances=len(instances) if instances else None,
                 missingStructureRatio=missing/observed if observed else None, confirmedTabs=len(tabs),
                 firstEntry=first_entry, firstSwitch=first_switch, firstExit=first_exit, exitToArrival=escapes, decisions=dict(decision_counts),
-                visualSheetDismissals=dict(visual_dismissals), recoveryReasons=dict(recovery_reasons),
+                knownDevNotices=dict(notices), visualSheetDismissals=dict(visual_dismissals), recoveryReasons=dict(recovery_reasons),
                 exitPostconditions=dict(exit_outcomes),
                 longestRegion=max(stays, default=None), curve=curve, graph=graph,
                 finalSnapshot=summary.get('finalSnapshotAvailable'), actionResults=results, coverage=coverage,

@@ -84,6 +84,13 @@ class CollectorProcessTests(unittest.TestCase):
 if __name__=='__main__':unittest.main()
 
 class CadenceTests(unittest.TestCase):
+ def test_subsecond_jitter_keeps_actual_frames_and_detects_outage(self):
+  c=SampleCadence(1)
+  for t in (0,.27,.94,1.61,1.94,2.61):
+   self.assertEqual(c.missing(t),[])
+   self.assertTrue(c.select({'elapsedSeconds':t,'segmentId':1}))
+  self.assertEqual(c.missing(5.1),[4])
+
  def test_new_pid_retains_first_real_cpu_interval_without_disturbing_cadence(self):
   c=SampleCadence(5)
   rows=[{'elapsedSeconds':t,'segmentId':seg,'cpu':{'status':status}} for t,seg,status in

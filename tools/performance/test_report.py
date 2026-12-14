@@ -19,6 +19,19 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(s['risk'], 'inconclusive')
             self.assertNotEqual(s['quality'], 'ok')
 
+    def test_cpu_process_boundary_has_its_own_baseline(self):
+        warmup = dict(status='warmup', reason='new_process_cpu_baseline')
+        def rate(span):
+            return dict(status='ok', intervalSeconds=span, percentOfCore=20)
+        rows = [dict(sample(0), cpu=warmup), dict(sample(5), cpu=rate(5)),
+                dict(sample(8, pid=13, segment=2), cpu=warmup),
+                dict(sample(10, pid=13, segment=2), cpu=rate(2))]
+        result = report.summarize_cpu(rows, 5, 10)
+        self.assertEqual(result['quality'], 'ok')
+        self.assertEqual(result['processBoundaryWarmups'], 1)
+        rows[3]['cpu'] = warmup
+        self.assertEqual(report.summarize_cpu(rows, 5, 10)['quality'], 'incomplete')
+
     def test_resident_is_never_main_metric(self):
         rows = [dict(sample(0), metrics={'residentBytes': 100*MIB}),
                 dict(sample(5), metrics={'physicalFootprintBytes': True}),
@@ -71,13 +84,38 @@ class ReportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d); (p/'performance').mkdir()
             (p/'performance/collector-summary.json').write_text(json.dumps({'intervalSeconds':10,'durationSeconds':40,'collectorRetries':2,'failure':'late startup'}))
-            (p/'run-summary.json').write_text(json.dumps({'exitCode':6,'monitorExitCode':0}))
+            (p/'run-summary.json').write_text(json.dumps({'exitCode':6,'monitorExitCode':0,'acceptance':{'tool_acceptance':{'status':'failed'}}}))
             result=report.generate_report(p)
             self.assertEqual(result['summary']['durationSeconds'],40)
             self.assertEqual(result['summary']['expectedSampleCount'],4)
             self.assertEqual(result['summary']['collector']['collectorRetries'],2)
-            self.assertEqual(result['issues']['testOutcome'],'passed')
+            self.assertEqual(result['issues']['testOutcome'],'failed')
+            self.assertEqual(result['issues']['monitorOutcome'],'passed')
+            self.assertIn('本轮工具验收未通过',(p/'report.html').read_text())
+            self.assertIn('测试未通过',(p/'performance-detail.html').read_text())
             self.assertEqual(result['summary']['quality'],'failed')
+
+    def test_interrupted_collector_preserves_samples_and_real_capture_window(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            (p/'performance').mkdir()
+            rows = [dict(sample(t), timestamp=f'2026-12-10T00:00:{t:02d}+00:00') for t in (0, 5, 10)]
+            (p/'performance/samples.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows) + '{"timestamp":')
+            run = dict(startedAt='2026-12-10T00:00:00+00:00', endedAt='2026-12-10T00:00:42+00:00',
+                       workloadEndedAt='2026-12-10T00:00:09+00:00', performanceCollectorExitCode=-9,
+                       memoryTail=dict(status='covered', sampleAt=rows[-1]['timestamp']))
+            (p/'run-summary.json').write_text(json.dumps(run))
+            result = report.generate_report(p)['summary']
+            self.assertEqual(result['validSampleCount'], 3)
+            self.assertEqual(result['durationSeconds'], 10)
+            self.assertEqual(result['quality'], 'incomplete')
+            self.assertEqual(result['collector']['durationSource'], 'last_recorded_sample')
+            self.assertTrue(result['collector']['truncatedSampleTail'])
+            self.assertTrue((p/'report.html').is_file())
+            with (p/'performance/samples.jsonl').open('a') as samples:
+                samples.write('\n')
+            with self.assertRaisesRegex(ValueError, 'line 4'):
+                report.generate_report(p)
 
     def test_collector_failure_prevents_ok_quality(self):
         with tempfile.TemporaryDirectory() as d:

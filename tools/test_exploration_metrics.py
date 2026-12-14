@@ -36,6 +36,15 @@ class ActionResultsTests(unittest.TestCase):
         self.assertEqual(result['outcomes'], {'SUCCESS': 1, 'TRANSITION': 1, 'NO_CHANGE': 1})
         self.assertEqual(result['confirmedTransitions'], 1)
 
+    def test_late_feedback_must_agree_with_arrival(self):
+        events=[dict(kind='action',act='CLICK',executed=True),
+                dict(kind='frontier',confirmedEntry='a/CLICK/x',scene='b')]
+        rejected=action_results(events+[dict(kind='forward_feedback',result='unknown',accepted=False)])
+        self.assertEqual(rejected['confirmedTransitions'],0)
+        confirmed=action_results(events+[dict(kind='forward_feedback',result='scene_changed',accepted=True)])
+        self.assertEqual(confirmed['outcomes'],{'TRANSITION':1})
+        self.assertEqual(confirmed['confirmedTransitions'],1)
+
     def test_legacy_logs_do_not_claim_zero_transitions(self):
         result = action_results([dict(kind='action', executed=True, act='CLICK')])
         self.assertIsNone(result['confirmedTransitions'])
